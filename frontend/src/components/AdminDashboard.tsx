@@ -25,6 +25,11 @@ interface PendingVisitRecord {
   [key: string]: unknown;
 }
 
+interface PendingVisitsResponse {
+  individual_visits?: PendingVisitRecord[];
+  group_visits?: PendingVisitRecord[];
+}
+
 function pickNumber(obj: StatsPayload, keys: string[], fallback = 0): number {
   for (const k of keys) {
     const val = obj[k];
@@ -67,20 +72,17 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
   async function loadPendingVisits() {
     setLoadingVisits(true);
     try {
-      const res = await api.get<{
-        individual_visits?: PendingVisitRecord[];
-        group_visits?: PendingVisitRecord[];
-      }>("/visitors/pending-visits/");
+      const res = await api.get<PendingVisitsResponse>("/visitors/pending-visits/");
 
       const combined: PendingVisitRecord[] = [
         ...(Array.isArray(res.data?.individual_visits)
-          ? res.data.individual_visits.map((item) => ({
+          ? res.data.individual_visits.map((item: PendingVisitRecord) => ({
               ...item,
               _kind: "individual" as const,
             }))
           : []),
         ...(Array.isArray(res.data?.group_visits)
-          ? res.data.group_visits.map((item) => ({
+          ? res.data.group_visits.map((item: PendingVisitRecord) => ({
               ...item,
               _kind: "group" as const,
             }))

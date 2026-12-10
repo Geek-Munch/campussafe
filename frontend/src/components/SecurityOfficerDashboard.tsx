@@ -26,7 +26,18 @@ type ScannerTarget = "student" | "visitor" | null;
 
 interface GenericRecord {
   id?: number | string;
+  _kind?: string;
   [key: string]: unknown;
+}
+
+interface PendingVisitsResponse {
+  individual_visits?: GenericRecord[];
+  group_visits?: GenericRecord[];
+}
+
+interface NoShowVisitsResponse {
+  individual_no_shows?: GenericRecord[];
+  group_no_shows?: GenericRecord[];
 }
 
 export default function SecurityOfficerDashboard({
@@ -331,25 +342,19 @@ export default function SecurityOfficerDashboard({
     setLoadingVisitors(true);
     try {
       const [pendingRes, noShowRes] = await Promise.all([
-        api.get<{
-          individual_visits?: GenericRecord[];
-          group_visits?: GenericRecord[];
-        }>("/visitors/pending-visits/"),
-        api.get<{
-          individual_no_shows?: GenericRecord[];
-          group_no_shows?: GenericRecord[];
-        }>("/visitors/no-show-visits/"),
+        api.get<PendingVisitsResponse>("/visitors/pending-visits/"),
+        api.get<NoShowVisitsResponse>("/visitors/no-show-visits/"),
       ]);
 
       const combinedPending: GenericRecord[] = [
         ...(Array.isArray(pendingRes.data?.individual_visits)
-          ? pendingRes.data.individual_visits.map((item) => ({
+          ? pendingRes.data.individual_visits.map((item: GenericRecord) => ({
               ...item,
               _kind: "individual",
             }))
           : []),
         ...(Array.isArray(pendingRes.data?.group_visits)
-          ? pendingRes.data.group_visits.map((item) => ({
+          ? pendingRes.data.group_visits.map((item: GenericRecord) => ({
               ...item,
               _kind: "group",
             }))
