@@ -1,0 +1,941 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Html5Qrcode } from "html5-qrcode";
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  ClockAlert,
+  QrCode,
+  RefreshCw,
+  ScanLine,
+  UserCheck,
+  Users,
+} from "lucide-react";
+import api from "../api/client";
+import type { UserProfile } from "../types/auth";
+
+interface SecurityOfficerDashboardProps {
+  user: UserProfile;
+}
+
+type OfficerTab = "scan" | "presence" | "alerts" | "visitors";
+type MovementType = "ENTRY" | "EXIT";
+type ScannerTarget = "student" | "visitor" | null;
+
+interface GenericRecord {
+  id?: number | string;
+  [key: string]: unknown;
+}
+
+export default function SecurityOfficerDashboard({
+  user,
+}: SecurityOfficerDashboardProps) {
+  const [activeTab, setActiveTab] = useState<OfficerTab>("scan");
+
+  // QR Movement & Physical ID Gate Scan state
+  const [qrTokenInput, setQrTokenInput] = useState("");
+  const [gateIdInput, setGateIdInput] = useState("1");
+  const [movementType, setMovementType] = useState<MovementType>("ENTRY");
+  const [scanIdInput, setScanIdInput] = useState("");
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanResult, setScanResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  // Shared camera scanner state (supports both student QR and visitor pass QR)
+  const [scannerTarget, setScannerTarget] = useState<ScannerTarget>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const processingScanRef = useRef(false);
+
+  // Active & Overdue presence state
+  const [presenceMode, setPresenceMode] = useState<"active" | "overdue">("active");
+  const [presenceList, setPresenceList] = useState<GenericRecord[]>([]);
+  const [loadingPresence, setLoadingPresence] = useState(false);
+  const [sortAsc, setSortAsc] = useState(false);
+
+  // Emergency alerts state
+  const [alerts, setAlerts] = useState<GenericRecord[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [alertActionStatus, setAlertActionStatus] = useState<string | null>(null);
+
+  // Visitors state (gate actions, read-only scheduled/pending arrivals, and no-shows)
+  const [pendingVisits, setPendingVisits] = useState<GenericRecord[]>([]);
+  const [noShowVisits, setNoShowVisits] = useState<GenericRecord[]>([]);
+  const [passCode, setPassCode] = useState("");
+  const [visitorIdInput, setVisitorIdInput] = useState("");
+  const [groupVisitIdInput, setGroupVisitIdInput] = useState("");
+  const [groupCheckoutCount, setGroupCheckoutCount] = useState("1");
+  const [loadingVisitors, setLoadingVisitors] = useState(false);
+  const [visitorFeedback, setVisitorFeedback] = useState<string | null>(null);
+
+  const sortedPresenceList = [...presenceList].sort((a, b) => {
+    const aNum = Number(a.id);
+    const bNum = Number(b.id);
+    if (!Number.isNaN(aNum) && !Number.isNaN(bNum)) {
+      return sortAsc ? aNum - bNum : bNum - aNum;
+    }
+    return sortAsc
+      ? String(a.id ?? "").localeCompare(String(b.id ?? ""))
+      : String(b.id ?? "").localeCompare(String(a.id ?? ""));
+  });
+
+  function parseGateId(): number | null {
+    const parsed = Number(gateIdInput);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      setScanResult({
+        ok: false,
+        message: "Gate ID must be a positive integer (e.g. 1).",
+      });
+      return null;
+    }
+    return parsed;
+  }
+
+  function formatApiError(err: unknown, fallback: string): string {
+    if (err && typeof err === "object" && "response" in err) {
+      const res = (
+        err as { response?: { status?: number; data?: unknown } }
+      ).response;
+      if (res?.data) {
+        return typeof res.data === "string"
+          ? `HTTP ${res.status}: ${res.data.slice(0, 200)}`
+          : `HTTP ${res.status}: ${JSON.stringify(res.data)}`;
+      }
+      if (res?.status) {
+        return `HTTP ${res.status} error from server.`;
+      }
+    }
+    return err instanceof Error ? err.message : fallback;
+  }
+
+  async function submitQrToken(rawToken: string) {
+    const cleaned = rawToken.trim().replace(/^["']|["']$/g, "");
+    if (!cleaned) return;
+    const gateId = parseGateId();
+    if (!gateId) return;
+
+    setScanResult(null);
+    setScanBusy(true);
+    try {
+      const res = await api.post("/presence/movement/", {
+        token: cleaned,
+        gate_id: gateId,
+        movement_type: movementType,
+      });
+      setScanResult({
+        ok: true,
+        message: `Movement processed: ${JSON.stringify(res.data)}`,
+      });
+      setQrTokenInput("");
+    } catch (err: unknown) {
+      setScanResult({
+        ok: false,
+        message: formatApiError(
+          err,
+          "QR movement failed. Verify token, gate ID, and movement type."
+        ),
+      });
+    } finally {
+      setScanBusy(false);
+    }
+  }
+
+  async function stopCameraScanner() {
+    if (scannerRef.current) {
+      try {
+        if (scannerRef.current.isScanning) {
+          await scannerRef.current.stop();
+        }
+        scannerRef.current.clear();
+      } catch {
+        // Ignore cleanup errors if stream already stopped
+      } finally {
+        scannerRef.current = null;
+      }
+    }
+    setScannerTarget(null);
+  }
+
+  function startCameraScanner(target: "student" | "visitor") {
+    setCameraError(null);
+    if (target === "student") setScanResult(null);
+    if (target === "visitor") setVisitorFeedback(null);
+    processingScanRef.current = false;
+    setScannerTarget(target);
+  }
+
+  useEffect(() => {
+    if (!scannerTarget) return;
+    if (scannerTarget === "student" && activeTab !== "scan") return;
+    if (scannerTarget === "visitor" && activeTab !== "visitors") return;
+
+    const elementId =
+      scannerTarget === "student" ? "officer-qr-reader" : "visitor-qr-reader";
+    let cancelled = false;
+    const html5QrCode = new Html5Qrcode(elementId);
+    scannerRef.current = html5QrCode;
+
+    html5QrCode
+      .start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 220, height: 220 } },
+        async (decodedText) => {
+          if (processingScanRef.current || cancelled) return;
+          processingScanRef.current = true;
+          const cleaned = decodedText.trim().replace(/^["']|["']$/g, "");
+          const currentTarget = scannerTarget;
+
+          await stopCameraScanner();
+
+          if (currentTarget === "student") {
+            setQrTokenInput(cleaned);
+            await submitQrToken(cleaned);
+          } else {
+            setPassCode(cleaned);
+            await handleVisitorGateAction("verify-pass", cleaned);
+          }
+        },
+        () => {
+          // Ignore per-frame decode misses while scanning
+        }
+      )
+      .catch(() => {
+        if (!cancelled) {
+          setCameraError(
+            "Could not access camera. Ensure camera permissions are allowed (and HTTPS or localhost is used)."
+          );
+          setScannerTarget(null);
+          scannerRef.current = null;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (scannerRef.current) {
+        scannerRef.current
+          .stop()
+          .then(() => scannerRef.current?.clear())
+          .catch(() => {});
+        scannerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scannerTarget, activeTab]);
+
+  async function handleQrMovement(e: FormEvent) {
+    e.preventDefault();
+    await submitQrToken(qrTokenInput);
+  }
+
+  async function handleGateIdScan(e: FormEvent) {
+    e.preventDefault();
+    const gateId = parseGateId();
+    if (!gateId) return;
+
+    setScanResult(null);
+    setScanBusy(true);
+    try {
+      const res = await api.post("/presence/gate-scan/", {
+        student_id_number: scanIdInput.trim(),
+        gate_id: gateId,
+      });
+      setScanResult({
+        ok: true,
+        message: `Gate scan recorded: ${JSON.stringify(res.data)}`,
+      });
+      setScanIdInput("");
+    } catch (err: unknown) {
+      setScanResult({
+        ok: false,
+        message: formatApiError(
+          err,
+          "Gate scan failed. Check student ID number and gate ID."
+        ),
+      });
+    } finally {
+      setScanBusy(false);
+    }
+  }
+
+  async function loadPresence(mode: "active" | "overdue") {
+    setLoadingPresence(true);
+    try {
+      const endpoint = mode === "active" ? "/presence/active/" : "/presence/overdue/";
+      const res = await api.get<unknown>(endpoint);
+      if (Array.isArray(res.data)) {
+        setPresenceList(res.data as GenericRecord[]);
+      } else if (
+        res.data &&
+        typeof res.data === "object" &&
+        "results" in res.data &&
+        Array.isArray((res.data as { results: unknown }).results)
+      ) {
+        setPresenceList((res.data as { results: GenericRecord[] }).results);
+      } else {
+        setPresenceList([]);
+      }
+    } catch {
+      setPresenceList([]);
+    } finally {
+      setLoadingPresence(false);
+    }
+  }
+
+  async function loadAlerts() {
+    setLoadingAlerts(true);
+    setAlertActionStatus(null);
+    try {
+      const res = await api.get<unknown>("/presence/emergency/alerts/");
+      if (Array.isArray(res.data)) {
+        setAlerts(res.data as GenericRecord[]);
+      } else if (
+        res.data &&
+        typeof res.data === "object" &&
+        "results" in res.data &&
+        Array.isArray((res.data as { results: unknown }).results)
+      ) {
+        setAlerts((res.data as { results: GenericRecord[] }).results);
+      } else {
+        setAlerts([]);
+      }
+    } catch {
+      setAlerts([]);
+    } finally {
+      setLoadingAlerts(false);
+    }
+  }
+
+  async function updateAlertStatus(
+    alertId: number | string,
+    statusValue: "ACKNOWLEDGED" | "RESOLVED"
+  ) {
+    setAlertActionStatus(null);
+    try {
+      await api.patch(`/presence/emergency/alerts/${alertId}/update/`, {
+        status: statusValue,
+      });
+      setAlertActionStatus(`Alert #${alertId} updated to ${statusValue}.`);
+      loadAlerts();
+    } catch (err: unknown) {
+      setAlertActionStatus(
+        formatApiError(err, `Could not update alert #${alertId}.`)
+      );
+    }
+  }
+
+  async function loadVisitors() {
+    setLoadingVisitors(true);
+    try {
+      const [pendingRes, noShowRes] = await Promise.all([
+        api.get<{
+          individual_visits?: GenericRecord[];
+          group_visits?: GenericRecord[];
+        }>("/visitors/pending-visits/"),
+        api.get<{
+          individual_no_shows?: GenericRecord[];
+          group_no_shows?: GenericRecord[];
+        }>("/visitors/no-show-visits/"),
+      ]);
+
+      const combinedPending: GenericRecord[] = [
+        ...(Array.isArray(pendingRes.data?.individual_visits)
+          ? pendingRes.data.individual_visits.map((item) => ({
+              ...item,
+              _kind: "individual",
+            }))
+          : []),
+        ...(Array.isArray(pendingRes.data?.group_visits)
+          ? pendingRes.data.group_visits.map((item) => ({
+              ...item,
+              _kind: "group",
+            }))
+          : []),
+      ];
+
+      const combinedNoShow: GenericRecord[] = [
+        ...(Array.isArray(noShowRes.data?.individual_no_shows)
+          ? noShowRes.data.individual_no_shows
+          : []),
+        ...(Array.isArray(noShowRes.data?.group_no_shows)
+          ? noShowRes.data.group_no_shows
+          : []),
+      ];
+
+      setPendingVisits(combinedPending);
+      setNoShowVisits(combinedNoShow);
+    } catch {
+      setVisitorFeedback("Unable to load visitor lists.");
+    } finally {
+      setLoadingVisitors(false);
+    }
+  }
+
+  async function handleVisitorGateAction(
+    action:
+      | "verify-pass"
+      | "check-in"
+      | "visitor-checkout"
+      | "group-checkout"
+      | "mark-overdue",
+    overrideToken?: string
+  ) {
+    setVisitorFeedback(null);
+    try {
+      const payload: Record<string, unknown> = {};
+      const tokenToUse = (overrideToken ?? passCode).trim();
+      if (tokenToUse) payload.token = tokenToUse;
+      if (action === "group-checkout") {
+        payload.count = Number(groupCheckoutCount);
+      }
+      if (visitorIdInput.trim()) payload.visitor_id = visitorIdInput.trim();
+      if (groupVisitIdInput.trim()) payload.group_visit_id = groupVisitIdInput.trim();
+
+      const res = await api.post(`/visitors/${action}/`, payload);
+      setVisitorFeedback(`${action}: ${JSON.stringify(res.data)}`);
+      loadVisitors();
+    } catch (err: unknown) {
+      setVisitorFeedback(
+        formatApiError(
+          err,
+          `${action} failed. Check required fields in /api/docs/.`
+        )
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (scannerTarget) {
+      stopCameraScanner();
+    }
+    if (activeTab === "presence") loadPresence(presenceMode);
+    if (activeTab === "alerts") loadAlerts();
+    if (activeTab === "visitors") loadVisitors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, presenceMode]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+        <div>
+          <span className="text-xs font-semibold uppercase tracking-wider text-[#008A4B]">
+            Security Command & Gate Operations
+          </span>
+          <h2 className="text-2xl font-bold text-[#1F2937] mt-0.5">
+            Officer Desk — {user.username}
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-xs font-medium text-gray-600">Gate ID:</label>
+          <input
+            type="number"
+            min={1}
+            value={gateIdInput}
+            onChange={(e) => setGateIdInput(e.target.value)}
+            className="w-20 border border-gray-300 rounded-full px-3 py-1.5 text-xs focus:outline-none focus:border-[#008A4B]"
+          />
+
+          <label className="text-xs font-medium text-gray-600 ml-1">Direction:</label>
+          <select
+            value={movementType}
+            onChange={(e) => setMovementType(e.target.value as MovementType)}
+            className="border border-gray-300 rounded-full px-3 py-1.5 text-xs font-semibold bg-white focus:outline-none focus:border-[#008A4B]"
+          >
+            <option value="ENTRY">ENTRY</option>
+            <option value="EXIT">EXIT</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab("scan")}
+          className={`px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+            activeTab === "scan"
+              ? "bg-[#008A4B] text-white"
+              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+          }`}
+        >
+          <ScanLine className="w-4 h-4" />
+          <span>Gate Scan & Movement</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("presence")}
+          className={`px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+            activeTab === "presence"
+              ? "bg-[#008A4B] text-white"
+              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+          }`}
+        >
+          <UserCheck className="w-4 h-4" />
+          <span>Active & Overdue</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("alerts")}
+          className={`px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+            activeTab === "alerts"
+              ? "bg-red-600 text-white"
+              : "bg-red-50 text-red-700 hover:bg-red-100"
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4" />
+          <span>Emergency SOS</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("visitors")}
+          className={`px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+            activeTab === "visitors"
+              ? "bg-[#008A4B] text-white"
+              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Visitors</span>
+        </button>
+      </div>
+
+      {/* Tab 1: QR Movement & Gate ID Scan */}
+      {activeTab === "scan" && (
+        <div className="grid md:grid-cols-2 gap-6">
+          <div className="border border-gray-200 rounded-2xl p-5 bg-[#F9FAFB] space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[#005C32] font-bold text-sm">
+                <QrCode className="w-4 h-4" />
+                <span>Process Student QR Pass ({movementType})</span>
+              </div>
+
+              {scannerTarget !== "student" ? (
+                <button
+                  type="button"
+                  onClick={() => startCameraScanner("student")}
+                  className="px-3 py-1.5 rounded-full bg-[#E8F5E9] hover:bg-[#d5ecd7] text-[#005C32] text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan with Camera</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopCameraScanner}
+                  className="px-3 py-1.5 rounded-full bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                >
+                  <CameraOff className="w-3.5 h-3.5" />
+                  <span>Stop Camera</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-xs text-gray-600">
+              Scan a student&apos;s QR pass with your camera or enter a token below (
+              <code className="text-[11px]">/presence/movement/</code>).
+            </p>
+
+            {cameraError && scannerTarget === null && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5">
+                {cameraError}
+              </div>
+            )}
+
+            {scannerTarget === "student" && (
+              <div className="rounded-xl overflow-hidden border border-[#008A4B]/40 bg-black">
+                <div id="officer-qr-reader" className="w-full" />
+              </div>
+            )}
+
+            <form onSubmit={handleQrMovement} className="space-y-3">
+              <input
+                type="text"
+                placeholder="QR token payload (auto-filled by scanner or paste)"
+                value={qrTokenInput}
+                onChange={(e) => setQrTokenInput(e.target.value)}
+                required
+                className="w-full bg-white border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#008A4B]"
+              />
+              <button
+                type="submit"
+                disabled={scanBusy}
+                className="w-full bg-[#008A4B] hover:bg-[#005C32] disabled:opacity-60 text-white text-xs font-semibold py-2.5 rounded-full transition"
+              >
+                {scanBusy ? "Processing..." : `Submit ${movementType} Movement`}
+              </button>
+            </form>
+          </div>
+
+          <form
+            onSubmit={handleGateIdScan}
+            className="border border-gray-200 rounded-2xl p-5 bg-[#F9FAFB] space-y-4 self-start"
+          >
+            <div className="flex items-center gap-2 text-[#005C32] font-bold text-sm">
+              <ScanLine className="w-4 h-4" />
+              <span>Physical ID Gate Scan</span>
+            </div>
+            <p className="text-xs text-gray-600">
+              Record movement by student ID number and gate ID (
+              <code className="text-[11px]">/presence/gate-scan/</code>).
+            </p>
+            <input
+              type="text"
+              placeholder="Student ID Number (e.g. S13/03005/23)"
+              value={scanIdInput}
+              onChange={(e) => setScanIdInput(e.target.value)}
+              required
+              className="w-full bg-white border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#008A4B]"
+            />
+            <button
+              type="submit"
+              disabled={scanBusy}
+              className="w-full bg-[#005C32] hover:bg-[#004224] disabled:opacity-60 text-white text-xs font-semibold py-2.5 rounded-full transition"
+            >
+              {scanBusy ? "Recording..." : "Record Physical ID Scan"}
+            </button>
+          </form>
+
+          {scanResult && (
+            <div
+              className={`md:col-span-2 text-xs rounded-xl p-3.5 border break-all ${
+                scanResult.ok
+                  ? "bg-[#E8F5E9] border-[#008A4B]/30 text-[#005C32]"
+                  : "bg-red-50 border-red-200 text-red-700"
+              }`}
+            >
+              {scanResult.message}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 2: Active & Overdue Presence */}
+      {activeTab === "presence" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPresenceMode("active")}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
+                  presenceMode === "active"
+                    ? "bg-[#008A4B] text-white"
+                    : "bg-gray-100 text-gray-700"
+                }`}
+              >
+                Active Presence
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresenceMode("overdue")}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 ${
+                  presenceMode === "overdue"
+                    ? "bg-amber-600 text-white"
+                    : "bg-amber-50 text-amber-800"
+                }`}
+              >
+                <ClockAlert className="w-3.5 h-3.5" />
+                <span>Overdue / Curfew</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSortAsc((prev) => !prev)}
+                className="text-xs font-semibold text-gray-700 hover:text-[#008A4B] inline-flex items-center gap-1"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>ID: {sortAsc ? "Asc" : "Desc"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadPresence(presenceMode)}
+                className="text-xs font-semibold text-[#008A4B] hover:underline inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {loadingPresence ? (
+            <p className="text-sm text-gray-500">Loading presence records...</p>
+          ) : sortedPresenceList.length === 0 ? (
+            <p className="text-sm text-gray-500">No records in this view.</p>
+          ) : (
+            <div className="border border-gray-200 rounded-xl overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#E8F5E9] text-[#005C32] font-semibold">
+                  <tr>
+                    <th className="py-2.5 px-4">ID</th>
+                    <th className="py-2.5 px-4">Record Data</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {sortedPresenceList.map((row, idx) => (
+                    <tr key={String(row.id ?? idx)} className="hover:bg-gray-50">
+                      <td className="py-2.5 px-4 font-medium">
+                        #{String(row.id ?? idx + 1)}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-gray-600 break-all">
+                        {JSON.stringify(row)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Emergency Alerts */}
+      {activeTab === "alerts" && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-bold text-red-900">
+              Active & Recent Emergency Alerts
+            </h3>
+            <button
+              type="button"
+              onClick={loadAlerts}
+              className="text-xs font-semibold text-red-700 hover:underline inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh Alerts</span>
+            </button>
+          </div>
+
+          {alertActionStatus && (
+            <div className="text-xs bg-gray-50 border border-gray-200 rounded-xl p-3 text-gray-800 break-all">
+              {alertActionStatus}
+            </div>
+          )}
+
+          {loadingAlerts ? (
+            <p className="text-sm text-gray-500">Loading alerts...</p>
+          ) : alerts.length === 0 ? (
+            <p className="text-sm text-gray-500">No emergency alerts found.</p>
+          ) : (
+            <div className="space-y-3">
+              {alerts.map((alert, idx) => {
+                const alertId = alert.id ?? idx + 1;
+                return (
+                  <div
+                    key={String(alertId)}
+                    className="border border-red-200 bg-red-50/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="text-xs font-mono text-gray-800 break-all">
+                      {JSON.stringify(alert)}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => updateAlertStatus(alertId, "ACKNOWLEDGED")}
+                        className="px-3 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                      >
+                        Acknowledge
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateAlertStatus(alertId, "RESOLVED")}
+                        className="px-3 py-1.5 rounded-full bg-[#008A4B] hover:bg-[#005C32] text-white text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Resolve</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: Visitor Pass Verification & Gate Actions */}
+      {activeTab === "visitors" && (
+        <div className="space-y-6">
+          {visitorFeedback && (
+            <div className="text-xs bg-[#E8F5E9] text-[#005C32] border border-[#008A4B]/30 rounded-xl p-3 break-all">
+              {visitorFeedback}
+            </div>
+          )}
+
+          {/* Quick Gate Pass & Check-In/Out Bar with Camera QR Scanner */}
+          <div className="border border-gray-200 rounded-2xl p-4 bg-[#F9FAFB] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-gray-700">
+                Visitor Pass Verification & Gate Actions
+              </h4>
+
+              {scannerTarget !== "visitor" ? (
+                <button
+                  type="button"
+                  onClick={() => startCameraScanner("visitor")}
+                  className="px-3 py-1.5 rounded-full bg-[#E8F5E9] hover:bg-[#d5ecd7] text-[#005C32] text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan Visitor QR</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopCameraScanner}
+                  className="px-3 py-1.5 rounded-full bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                >
+                  <CameraOff className="w-3.5 h-3.5" />
+                  <span>Stop Camera</span>
+                </button>
+              )}
+            </div>
+
+            {cameraError && scannerTarget === null && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5">
+                {cameraError}
+              </div>
+            )}
+
+            {scannerTarget === "visitor" && (
+              <div className="max-w-sm rounded-xl overflow-hidden border border-[#008A4B]/40 bg-black">
+                <div id="visitor-qr-reader" className="w-full" />
+              </div>
+            )}
+
+            <div className="grid sm:grid-cols-4 gap-2.5">
+              <input
+                type="text"
+                placeholder="Pass token (scan QR or paste)"
+                value={passCode}
+                onChange={(e) => setPassCode(e.target.value)}
+                className="bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs"
+              />
+              <input
+                type="number"
+                min={1}
+                placeholder="Group checkout count"
+                value={groupCheckoutCount}
+                onChange={(e) => setGroupCheckoutCount(e.target.value)}
+                className="bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Visitor ID (optional)"
+                value={visitorIdInput}
+                onChange={(e) => setVisitorIdInput(e.target.value)}
+                className="bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Group Visit ID (optional)"
+                value={groupVisitIdInput}
+                onChange={(e) => setGroupVisitIdInput(e.target.value)}
+                className="bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => handleVisitorGateAction("verify-pass")}
+                className="px-3.5 py-1.5 rounded-full bg-white border border-gray-300 hover:bg-gray-50 text-xs font-semibold"
+              >
+                Verify Pass
+              </button>
+              <button
+                type="button"
+                onClick={() => handleVisitorGateAction("check-in")}
+                className="px-3.5 py-1.5 rounded-full bg-[#008A4B] hover:bg-[#005C32] text-white text-xs font-semibold"
+              >
+                Check In Visitor
+              </button>
+              <button
+                type="button"
+                onClick={() => handleVisitorGateAction("visitor-checkout")}
+                className="px-3.5 py-1.5 rounded-full bg-gray-800 hover:bg-gray-900 text-white text-xs font-semibold"
+              >
+                Check Out Visitor
+              </button>
+              <button
+                type="button"
+                onClick={() => handleVisitorGateAction("group-checkout")}
+                className="px-3.5 py-1.5 rounded-full bg-gray-700 hover:bg-gray-800 text-white text-xs font-semibold"
+              >
+                Group Check-Out
+              </button>
+              <button
+                type="button"
+                onClick={() => handleVisitorGateAction("mark-overdue")}
+                className="px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+              >
+                Mark Overdue Visits
+              </button>
+            </div>
+          </div>
+
+          {/* Scheduled / Pending Arrivals (Read-Only) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#1F2937]">
+                Scheduled / Pending Arrivals ({pendingVisits.length})
+              </h3>
+              <button
+                type="button"
+                onClick={loadVisitors}
+                className="text-xs font-semibold text-[#008A4B] hover:underline inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {loadingVisitors ? (
+              <p className="text-xs text-gray-500">Loading arrivals...</p>
+            ) : pendingVisits.length === 0 ? (
+              <p className="text-xs text-gray-500">
+                No scheduled or pending arrivals right now.
+              </p>
+            ) : (
+              <div className="border border-gray-200 rounded-xl p-3 bg-white text-xs font-mono text-gray-700 space-y-2">
+                {pendingVisits.map((visit, idx) => (
+                  <div
+                    key={String(visit.id ?? idx)}
+                    className="border-b last:border-b-0 border-gray-100 pb-2 last:pb-0 break-all"
+                  >
+                    {JSON.stringify(visit)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* No-Show Visits Summary */}
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-gray-600">
+              No-Show Visits ({noShowVisits.length})
+            </h4>
+            {noShowVisits.length === 0 ? (
+              <p className="text-xs text-gray-500">No no-show visits recorded.</p>
+            ) : (
+              <div className="border border-gray-200 rounded-xl p-3 text-xs font-mono text-gray-600 space-y-1">
+                {noShowVisits.map((ns, idx) => (
+                  <div key={String(ns.id ?? idx)}>{JSON.stringify(ns)}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
