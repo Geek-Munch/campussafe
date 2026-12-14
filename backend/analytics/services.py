@@ -1,12 +1,13 @@
+﻿from django.db.models import F, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from presence.models import CampusGate, EmergencyAlert, PresenceRecord
 from presence.services import get_overdue_presence_records
+from visitors.models import GroupVisit, VisitorVisit
 
 
 def get_admin_dashboard_stats():
-
     # Aggregates real-time campus safety and presence metrics for administrators and security officers.
-
     now = timezone.now()
 
     # Student presence metrics
@@ -27,15 +28,35 @@ def get_admin_dashboard_stats():
     # Campus gates
     gates = CampusGate.objects.filter(is_active=True).values("id", "name", "is_active")
 
-    # Visitor metrics
-    visitor_stats = {"currently_checked_in": 0, "pending_requests": 0, "overdue_count": 0}
-    try:
-        from visitors.models import VisitorRequest
-        visitor_stats["pending_requests"] = VisitorRequest.objects.filter(status="PENDING").count()
-        visitor_stats["currently_checked_in"] = VisitorRequest.objects.filter(status="CHECKED_IN").count()
-        visitor_stats["overdue_count"] = VisitorRequest.objects.filter(status="OVERDUE").count()
-    except Exception:
-        pass
+    # Visitor metrics (individual + group visits)
+    pending_individual = VisitorVisit.objects.filter(
+        approval_status=VisitorVisit.ApprovalStatus.PENDING
+    ).count()
+    pending_group = GroupVisit.objects.filter(
+        approval_status=GroupVisit.ApprovalStatus.PENDING
+    ).count()
+
+    active_individual = VisitorVisit.objects.filter(
+        visit_status=VisitorVisit.VisitStatus.ACTIVE
+    ).count()
+    active_group_agg = GroupVisit.objects.filter(
+        visit_status=GroupVisit.VisitStatus.ACTIVE
+    ).aggregate(
+        total=Coalesce(Sum(F("checked_in_count") - F("checked_out_count")), 0)
+    )["total"]
+
+    overdue_individual = VisitorVisit.objects.filter(
+        visit_status=VisitorVisit.VisitStatus.OVERDUE
+    ).count()
+    overdue_group = GroupVisit.objects.filter(
+        visit_status=GroupVisit.VisitStatus.OVERDUE
+    ).count()
+
+    visitor_stats = {
+        "currently_checked_in": active_individual + max(active_group_agg, 0),
+        "pending_requests": pending_individual + pending_group,
+        "overdue_count": overdue_individual + overdue_group,
+    }
 
     return {
         "students": {
