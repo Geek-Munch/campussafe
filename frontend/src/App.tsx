@@ -290,12 +290,11 @@ export default function App() {
     );
   }
 
-  const showVisitorSignup = roleHint === "Visitor" && authMode === "signup";
-  const identifierLabel = showVisitorSignup
-    ? "Username"
-    : roleHint === "Student"
-    ? "Registration Number (e.g., S13/03005/23)"
-    : "Registration Number or Username";
+const showVisitorSignup = roleHint === "Visitor" && authMode === "signup";
+  const identifierLabel =
+    roleHint === "Student"
+      ? "Registration Number (e.g., S13/03005/23)"
+      : "Username";
 
   // Landing Page
   return (
@@ -628,37 +627,19 @@ export default function App() {
             </h2>
 
             {roleHint === "Visitor" && (
-              <div className="flex gap-2 mt-3 bg-gray-100 p-1 rounded-full text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setAuthMode("login");
-                  }}
-                  className={`flex-1 py-1.5 rounded-full transition ${
-                    authMode === "login"
-                      ? "bg-[#008A4B] text-white"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setAuthMode("signup");
-                  }}
-                  className={`flex-1 py-1.5 rounded-full transition ${
-                    authMode === "signup"
-                      ? "bg-[#008A4B] text-white"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-                >
-                  Visitor Sign Up
-                </button>
-              </div>
-            )}
+                <div className="pt-3 border-t border-gray-100 flex flex-col items-center gap-2">
+                  <span className="text-[11px] font-medium text-gray-500">
+                    Or {showVisitorSignup ? "sign up" : "sign in"} with Google
+                  </span>
+                  {GOOGLE_CLIENT_ID ? (
+                    <div ref={googleBtnRef} className="min-h-[40px]" />
+                  ) : (
+                    <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 text-center">
+                      Google Sign-In is awaiting <code>VITE_GOOGLE_CLIENT_ID</code> in Cloudflare Workers settings.
+                    </p>
+                  )}
+                </div>
+              )}
 
             <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3.5">
               {error && (

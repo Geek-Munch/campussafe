@@ -48,6 +48,8 @@ class CurrentUserView(APIView):
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+    def post(self, request):
+        return self.patch(request)
 
 class RegisterVisitorView(APIView):
     permission_classes = [AllowAny]
