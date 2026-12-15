@@ -665,7 +665,7 @@ export default function SecurityOfficerDashboard({
         </div>
       )}
 
-      {/* Tab 2: Active & Overdue Presence */}
+{/* Tab 2: Active & Overdue Presence */}
       {activeTab === "presence" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -725,21 +725,146 @@ export default function SecurityOfficerDashboard({
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#E8F5E9] text-[#005C32] font-semibold">
                   <tr>
-                    <th className="py-2.5 px-4">ID</th>
-                    <th className="py-2.5 px-4">Record Data</th>
+                    <th className="py-2.5 px-3.5">ID</th>
+                    <th className="py-2.5 px-3.5">Person / Group</th>
+                    <th className="py-2.5 px-3.5">Type</th>
+                    <th className="py-2.5 px-3.5">Gate / Host & Purpose</th>
+                    <th className="py-2.5 px-3.5">Checked In</th>
+                    <th className="py-2.5 px-3.5">Expected Departure</th>
+                    <th className="py-2.5 px-3.5">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {sortedPresenceList.map((row, idx) => (
-                    <tr key={String(row.id ?? idx)} className="hover:bg-gray-50">
-                      <td className="py-2.5 px-4 font-medium">
-                        #{String(row.id ?? idx + 1)}
-                      </td>
-                      <td className="py-2.5 px-4 font-mono text-gray-600 break-all">
-                        {JSON.stringify(row)}
-                      </td>
-                    </tr>
-                  ))}
+                  {sortedPresenceList.map((row, idx) => {
+                    const recType = String(row.record_type ?? "");
+                    const isGroup = recType === "GROUP_VISITOR";
+                    const isVisitor =
+                      recType === "INDIVIDUAL_VISITOR" || isGroup;
+
+                    const displayName = String(
+                      row.full_name ??
+                        row.student_username ??
+                        row.username ??
+                        `Record ${idx + 1}`
+                    );
+                    const subHandle =
+                      !isVisitor && typeof row.student_email === "string"
+                        ? row.student_email
+                        : typeof row.username === "string" &&
+                          row.username !== displayName
+                        ? `@${row.username}`
+                        : null;
+
+                    const typeLabel = isGroup
+                      ? `GROUP VISITOR${
+                          row.headcount !== undefined ? ` (${String(row.headcount)})` : ""
+                        }`
+                      : isVisitor
+                      ? "VISITOR"
+                      : "STUDENT";
+
+                    const gateOrHost = isVisitor
+                      ? [
+                          row.host_name ? `Host: ${String(row.host_name)}` : null,
+                          row.host_department
+                            ? String(row.host_department)
+                            : null,
+                          row.purpose ? `Purpose: ${String(row.purpose)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "—"
+                      : [
+                          row.entry_gate_name
+                            ? `Gate: ${String(row.entry_gate_name)}`
+                            : null,
+                          row.method ? `Via ${String(row.method)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "Campus Gate";
+
+                    const statusText = String(row.status ?? "CHECKED_IN").toUpperCase();
+                    const expectedDepartureRaw =
+                      typeof row.expected_departure === "string"
+                        ? row.expected_departure
+                        : null;
+                    const isPastDeparture = expectedDepartureRaw
+                      ? new Date(expectedDepartureRaw).getTime() < Date.now()
+                      : false;
+                    const isOverdueRow =
+                      presenceMode === "overdue" ||
+                      statusText === "OVERDUE" ||
+                      isPastDeparture;
+
+                    return (
+                      <tr
+                        key={String(row.id ?? idx)}
+                        className={
+                          isOverdueRow
+                            ? "bg-amber-50/50 hover:bg-amber-50"
+                            : "hover:bg-gray-50"
+                        }
+                      >
+                        <td className="py-2.5 px-3.5 font-mono font-medium text-gray-700 whitespace-nowrap">
+                          #{String(row.id ?? idx + 1)}
+                        </td>
+                        <td className="py-2.5 px-3.5">
+                          <div className="font-semibold text-[#1F2937]">
+                            {displayName}
+                          </div>
+                          {subHandle && (
+                            <div className="text-[11px] text-gray-500">
+                              {subHandle}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isVisitor
+                                ? "bg-emerald-100 text-[#005C32]"
+                                : "bg-gray-100 text-gray-800"
+                            }`}
+                          >
+                            {typeLabel}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3.5 text-gray-700">
+                          {gateOrHost}
+                        </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap text-gray-600">
+                          {formatTimestamp(row.check_in_time)}
+                        </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                          {expectedDepartureRaw ? (
+                            <span
+                              className={
+                                isPastDeparture
+                                  ? "font-semibold text-amber-800"
+                                  : "text-gray-600"
+                              }
+                            >
+                              {formatTimestamp(expectedDepartureRaw)}
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">N/A (Student)</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              isOverdueRow
+                                ? "bg-amber-100 text-amber-900"
+                                : "bg-[#E8F5E9] text-[#005C32]"
+                            }`}
+                          >
+                            {isOverdueRow && statusText === "ACTIVE"
+                              ? "OVERDUE"
+                              : statusText}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
