@@ -163,11 +163,12 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
       pickNumber(stats, ["overdue_presence", "overdue_count", "overdue_students"])
     ) + pickNumber(visitorsStats, ["overdue_count"]);
 
-  const openAlertsCount = pickNumber(
-    emergenciesStats,
-    ["active_alerts"],
-    pickNumber(stats, ["open_emergency_alerts", "active_alerts", "emergency_alerts_count", "alerts_count"])
-  );
+const openAlertsCount =
+    pickNumber(
+      emergenciesStats,
+      ["active_alerts"],
+      pickNumber(stats, ["open_emergency_alerts", "active_alerts", "emergency_alerts_count", "alerts_count"])
+    ) + pickNumber(emergenciesStats, ["acknowledged_alerts"]);
 
   const breakdownRows = [
     {

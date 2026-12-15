@@ -223,3 +223,12 @@ class PhysicalIDScanView(APIView):
             return Response(result, status=status.HTTP_200_OK)
         except ValidationError as e:
             return Response({"error": e.messages}, status=status.HTTP_400_BAD_REQUEST)  
+        
+class MyEmergencyAlertsView(ListAPIView):
+    permission_classes = [IsAuthenticated, IsStudent]
+    serializer_class = EmergencyAlertSerializer
+
+    def get_queryset(self):
+        return EmergencyAlert.objects.filter(
+            student=self.request.user
+        ).select_related("student", "acknowledged_by", "resolved_by").order_by("-created_at")

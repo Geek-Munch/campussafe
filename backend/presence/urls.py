@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import ProcessStudentMovementView, StudentQRTokenView,MyPresenceHistoryView, ActivePresenceListView, TriggerEmergencyAlertView, EmergencyAlertListView, UpdateEmergencyAlertView, OverduePresenceListView, PhysicalIDScanView
+from .views import MyEmergencyAlertsView, ProcessStudentMovementView, StudentQRTokenView,MyPresenceHistoryView, ActivePresenceListView, TriggerEmergencyAlertView, EmergencyAlertListView, UpdateEmergencyAlertView, OverduePresenceListView, PhysicalIDScanView
 
 
 urlpatterns = [
@@ -45,5 +45,11 @@ urlpatterns = [
     ),
     path("gate-scan/", 
          PhysicalIDScanView.as_view(), 
-         name="physical_id_scan"),
+         name="physical_id_scan"
+         ),
+    path(
+        "emergency/my-alerts/",
+        MyEmergencyAlertsView.as_view(),
+        name="my_emergency_alerts",
+    ),
 ]

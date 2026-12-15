@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   AlertTriangle,
+  CheckCircle2,
   History,
   Home,
   QrCode,
@@ -23,15 +24,31 @@ interface QRTokenResponse {
   expires_at?: string;
 }
 
+interface EmergencyAlertRecord {
+  id: number | string;
+  status: "ACTIVE" | "ACKNOWLEDGED" | "RESOLVED" | string;
+  message?: string | null;
+  created_at: string;
+  acknowledged_by_username?: string | null;
+  acknowledged_at?: string | null;
+  resolved_by_username?: string | null;
+  resolved_at?: string | null;
+}
+
 interface GenericRecord {
   id?: number | string;
   [key: string]: unknown;
 }
 
-function extractList(data: unknown): GenericRecord[] {
-  if (Array.isArray(data)) return data as GenericRecord[];
-  if (data && typeof data === "object" && "results" in data && Array.isArray((data as { results: unknown }).results)) {
-    return (data as { results: GenericRecord[] }).results;
+function extractList<T = GenericRecord>(data: unknown): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (
+    data &&
+    typeof data === "object" &&
+    "results" in data &&
+    Array.isArray((data as { results: unknown }).results)
+  ) {
+    return (data as { results: unknown }).results as T[];
   }
   return [];
 }
@@ -55,6 +72,8 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
   const [sosLocation, setSosLocation] = useState("");
   const [sendingSos, setSendingSos] = useState(false);
   const [sosFeedback, setSosFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [myAlerts, setMyAlerts] = useState<EmergencyAlertRecord[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
 
   // History & visits state
   const [historyItems, setHistoryItems] = useState<GenericRecord[]>([]);
@@ -79,6 +98,18 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
       setQrError("Could not generate QR token. Check /presence/student-qr/ and student role permissions.");
     } finally {
       setLoadingQr(false);
+    }
+  }
+
+  async function loadMyAlerts(silent = false) {
+    if (!silent) setLoadingAlerts(true);
+    try {
+      const res = await api.get("/presence/emergency/my-alerts/");
+      setMyAlerts(extractList<EmergencyAlertRecord>(res.data));
+    } catch {
+      // Keep existing alert state if background refresh fails
+    } finally {
+      if (!silent) setLoadingAlerts(false);
     }
   }
 
@@ -110,6 +141,11 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
 
   useEffect(() => {
     generateQrPass();
+    loadMyAlerts();
+    const interval = window.setInterval(() => {
+      loadMyAlerts(true);
+    }, 15000);
+    return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -122,17 +158,21 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
     e.preventDefault();
     setSosFeedback(null);
     setSendingSos(true);
+    const combinedMessage = sosLocation.trim()
+      ? `[${sosLocation.trim()}] ${sosMessage.trim() || "Emergency assistance requested"}`
+      : sosMessage.trim() || "Emergency assistance requested";
+
     try {
       await api.post("/presence/emergency/trigger/", {
-        message: sosMessage || "Emergency assistance requested",
-        location: sosLocation || undefined,
+        message: combinedMessage,
       });
       setSosFeedback({
         type: "ok",
-        text: "Emergency SOS alert sent to Campus Security.",
+        text: "Emergency SOS alert sent to Campus Security. Waiting for acknowledgment...",
       });
       setSosMessage("");
       setSosLocation("");
+      await loadMyAlerts();
     } catch {
       setSosFeedback({
         type: "err",
@@ -142,6 +182,8 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
       setSendingSos(false);
     }
   }
+
+  const latestAlert = myAlerts[0] ?? null;
 
   return (
     <div className="space-y-6">
@@ -180,6 +222,79 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
           <span>Emergency SOS</span>
         </button>
       </div>
+
+      {/* Live SOS Acknowledgment / Resolution Notification Banner */}
+      {latestAlert && (
+        <div
+          className={`rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            latestAlert.status === "ACKNOWLEDGED"
+              ? "bg-amber-50 border-amber-300 text-amber-950"
+              : latestAlert.status === "RESOLVED"
+              ? "bg-[#E8F5E9] border-[#008A4B]/40 text-[#005C32]"
+              : "bg-red-50 border-red-300 text-red-900"
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
+              {latestAlert.status === "ACKNOWLEDGED" ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-amber-700" />
+                  <span>SOS Acknowledged by Campus Security</span>
+                </>
+              ) : latestAlert.status === "RESOLVED" ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-[#008A4B]" />
+                  <span>SOS Resolved</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-red-600" />
+                  <span>Active SOS Alert — Awaiting Security Response</span>
+                </>
+              )}
+            </div>
+
+            <p className="text-xs">
+              {latestAlert.status === "ACKNOWLEDGED" ? (
+                <>
+                  Security officer{" "}
+                  <strong>{latestAlert.acknowledged_by_username || "on duty"}</strong>{" "}
+                  acknowledged your alert
+                  {latestAlert.acknowledged_at
+                    ? ` at ${new Date(latestAlert.acknowledged_at).toLocaleString()}`
+                    : ""}
+                  . Help is being coordinated.
+                </>
+              ) : latestAlert.status === "RESOLVED" ? (
+                <>
+                  Your alert was marked resolved
+                  {latestAlert.resolved_by_username
+                    ? ` by ${latestAlert.resolved_by_username}`
+                    : ""}
+                  {latestAlert.resolved_at
+                    ? ` at ${new Date(latestAlert.resolved_at).toLocaleString()}`
+                    : ""}
+                  .
+                </>
+              ) : (
+                <>
+                  Sent at {new Date(latestAlert.created_at).toLocaleString()}
+                  {latestAlert.message ? ` — "${latestAlert.message}"` : ""}.
+                </>
+              )}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => loadMyAlerts()}
+            className="text-xs font-semibold underline inline-flex items-center gap-1 self-start sm:self-center shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingAlerts ? "animate-spin" : ""}`} />
+            <span>Refresh Status</span>
+          </button>
+        </div>
+      )}
 
       {/* Expandable SOS Alert Panel */}
       {sosOpen && (
