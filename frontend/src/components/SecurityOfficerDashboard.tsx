@@ -65,6 +65,22 @@ function formatTimestamp(val: unknown): string {
   return Number.isNaN(parsed.getTime()) ? val : parsed.toLocaleString();
 }
 
+function isRecordOverdue(row: GenericRecord): boolean {
+  const statusText = String(row.status ?? "").toUpperCase();
+  if (statusText === "OVERDUE" || Boolean(row.is_overdue)) {
+    return true;
+  }
+  const expectedDepartureRaw =
+    typeof row.expected_departure === "string" ? row.expected_departure : null;
+  if (expectedDepartureRaw) {
+    const depTime = new Date(expectedDepartureRaw).getTime();
+    if (!Number.isNaN(depTime) && depTime < Date.now()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export default function SecurityOfficerDashboard({
   user,
 }: SecurityOfficerDashboardProps) {
@@ -109,7 +125,11 @@ export default function SecurityOfficerDashboard({
   const [loadingVisitors, setLoadingVisitors] = useState(false);
   const [visitorFeedback, setVisitorFeedback] = useState<string | null>(null);
 
-  const sortedPresenceList = [...presenceList].sort((a, b) => {
+  const filteredPresenceList = presenceList.filter((row) =>
+    presenceMode === "overdue" ? isRecordOverdue(row) : !isRecordOverdue(row)
+  );
+
+  const sortedPresenceList = [...filteredPresenceList].sort((a, b) => {
     const aNum = Number(a.id);
     const bNum = Number(b.id);
     if (!Number.isNaN(aNum) && !Number.isNaN(bNum)) {
@@ -303,22 +323,31 @@ export default function SecurityOfficerDashboard({
     }
   }
 
+  function extractListData(data: unknown): GenericRecord[] {
+    if (Array.isArray(data)) return data as GenericRecord[];
+    if (
+      data &&
+      typeof data === "object" &&
+      "results" in data &&
+      Array.isArray((data as { results: unknown }).results)
+    ) {
+      return (data as { results: GenericRecord[] }).results;
+    }
+    return [];
+  }
+
   async function loadPresence(mode: "active" | "overdue") {
     setLoadingPresence(true);
     try {
       const endpoint = mode === "active" ? "/presence/active/" : "/presence/overdue/";
       const res = await api.get<unknown>(endpoint);
-      if (Array.isArray(res.data)) {
-        setPresenceList(res.data as GenericRecord[]);
-      } else if (
-        res.data &&
-        typeof res.data === "object" &&
-        "results" in res.data &&
-        Array.isArray((res.data as { results: unknown }).results)
-      ) {
-        setPresenceList((res.data as { results: GenericRecord[] }).results);
+      const primaryList = extractListData(res.data);
+
+      if (mode === "overdue" && primaryList.length === 0) {
+        const activeFallback = await api.get<unknown>("/presence/active/");
+        setPresenceList(extractListData(activeFallback.data));
       } else {
-        setPresenceList([]);
+        setPresenceList(primaryList);
       }
     } catch {
       setPresenceList([]);
@@ -334,18 +363,7 @@ export default function SecurityOfficerDashboard({
     }
     try {
       const res = await api.get<unknown>("/presence/emergency/alerts/");
-      if (Array.isArray(res.data)) {
-        setAlerts(res.data as GenericRecord[]);
-      } else if (
-        res.data &&
-        typeof res.data === "object" &&
-        "results" in res.data &&
-        Array.isArray((res.data as { results: unknown }).results)
-      ) {
-        setAlerts((res.data as { results: GenericRecord[] }).results);
-      } else {
-        setAlerts([]);
-      }
+      setAlerts(extractListData(res.data));
     } catch {
       setAlerts([]);
     } finally {
@@ -665,7 +683,7 @@ export default function SecurityOfficerDashboard({
         </div>
       )}
 
-{/* Tab 2: Active & Overdue Presence */}
+      {/* Tab 2: Active & Overdue Presence */}
       {activeTab === "presence" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -719,7 +737,11 @@ export default function SecurityOfficerDashboard({
           {loadingPresence ? (
             <p className="text-sm text-gray-500">Loading presence records...</p>
           ) : sortedPresenceList.length === 0 ? (
-            <p className="text-sm text-gray-500">No records in this view.</p>
+            <p className="text-sm text-gray-500">
+              {presenceMode === "overdue"
+                ? "No overdue or curfew records right now."
+                : "No active presence records right now."}
+            </p>
           ) : (
             <div className="border border-gray-200 rounded-xl overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -791,9 +813,7 @@ export default function SecurityOfficerDashboard({
                       ? new Date(expectedDepartureRaw).getTime() < Date.now()
                       : false;
                     const isOverdueRow =
-                      presenceMode === "overdue" ||
-                      statusText === "OVERDUE" ||
-                      isPastDeparture;
+                      presenceMode === "overdue" || isRecordOverdue(row);
 
                     return (
                       <tr
@@ -980,7 +1000,7 @@ export default function SecurityOfficerDashboard({
                         <span>
                           <strong>Sent:</strong> {formatTimestamp(alert.created_at)}
                         </span>
-                         {Boolean(alert.acknowledged_by_username) && (
+                        {Boolean(alert.acknowledged_by_username) && (
                           <span>
                             <strong>Ack by:</strong>{" "}
                             {String(alert.acknowledged_by_username)} (
