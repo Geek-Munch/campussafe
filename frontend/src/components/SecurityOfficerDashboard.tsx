@@ -296,9 +296,11 @@ export default function SecurityOfficerDashboard({
     }
   }
 
-  async function loadAlerts() {
+async function loadAlerts(preserveBanner = false) {
     setLoadingAlerts(true);
-    setAlertActionStatus(null);
+    if (!preserveBanner) {
+      setAlertActionStatus(null);
+    }
     try {
       const res = await api.get<unknown>("/presence/emergency/alerts/");
       if (Array.isArray(res.data)) {
@@ -317,6 +319,34 @@ export default function SecurityOfficerDashboard({
       setAlerts([]);
     } finally {
       setLoadingAlerts(false);
+    }
+  }
+
+  async function updateAlertStatus(
+    alertId: number | string,
+    statusValue: "ACKNOWLEDGED" | "RESOLVED"
+  ) {
+    setAlertActionStatus(null);
+    try {
+      const res = await api.patch<{ message?: string; alert?: GenericRecord }>(
+        `/presence/emergency/alerts/${alertId}/update/`,
+        { status: statusValue }
+      );
+      if (res.data?.alert) {
+        setAlerts((prev) =>
+          prev.map((item) =>
+            String(item.id) === String(alertId) ? res.data.alert! : item
+          )
+        );
+      }
+      setAlertActionStatus(
+        res.data?.message || `Alert #${alertId} updated to ${statusValue}.`
+      );
+      await loadAlerts(true);
+    } catch (err: unknown) {
+      setAlertActionStatus(
+        formatApiError(err, `Could not update alert #${alertId}.`)
+      );
     }
   }
 

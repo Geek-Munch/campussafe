@@ -129,11 +129,15 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     }
   }
 
-  useEffect(() => {
+useEffect(() => {
     loadDashboardStats(rangeLabel);
+    const interval = window.setInterval(() => {
+      loadDashboardStats(rangeLabel);
+    }, 15000);
+    return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rangeLabel]);
-
+  
   useEffect(() => {
     loadPendingVisits();
   }, []);
