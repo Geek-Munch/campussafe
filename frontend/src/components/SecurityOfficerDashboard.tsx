@@ -7,6 +7,7 @@ import {
   CameraOff,
   CheckCircle2,
   ClockAlert,
+  MapPin,
   QrCode,
   RefreshCw,
   ScanLine,
@@ -38,6 +39,30 @@ interface PendingVisitsResponse {
 interface NoShowVisitsResponse {
   individual_no_shows?: GenericRecord[];
   group_no_shows?: GenericRecord[];
+}
+
+function parseAlertMessage(rawMessage: unknown): {
+  location: string | null;
+  note: string;
+} {
+  const text = typeof rawMessage === "string" ? rawMessage.trim() : "";
+  const match = text.match(/^\[([^\]]+)\]\s*(.*)$/);
+  if (match) {
+    return {
+      location: match[1].trim() || null,
+      note: match[2].trim() || "Emergency assistance requested",
+    };
+  }
+  return {
+    location: null,
+    note: text || "Emergency assistance requested",
+  };
+}
+
+function formatTimestamp(val: unknown): string {
+  if (typeof val !== "string" || !val) return "—";
+  const parsed = new Date(val);
+  return Number.isNaN(parsed.getTime()) ? val : parsed.toLocaleString();
 }
 
 export default function SecurityOfficerDashboard({
@@ -72,6 +97,7 @@ export default function SecurityOfficerDashboard({
   const [alerts, setAlerts] = useState<GenericRecord[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
   const [alertActionStatus, setAlertActionStatus] = useState<string | null>(null);
+  const [showResolvedAlerts, setShowResolvedAlerts] = useState(false);
 
   // Visitors state (gate actions, read-only scheduled/pending arrivals, and no-shows)
   const [pendingVisits, setPendingVisits] = useState<GenericRecord[]>([]);
@@ -92,6 +118,11 @@ export default function SecurityOfficerDashboard({
     return sortAsc
       ? String(a.id ?? "").localeCompare(String(b.id ?? ""))
       : String(b.id ?? "").localeCompare(String(a.id ?? ""));
+  });
+
+  const visibleAlerts = alerts.filter((alert) => {
+    const st = String(alert.status ?? "").toUpperCase();
+    return showResolvedAlerts ? true : st !== "RESOLVED";
   });
 
   function parseGateId(): number | null {
@@ -719,71 +750,149 @@ export default function SecurityOfficerDashboard({
       {/* Tab 3: Emergency Alerts */}
       {activeTab === "alerts" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-bold text-red-900">
-              Active & Recent Emergency Alerts
+              {showResolvedAlerts
+                ? "All Emergency Alerts (Including Resolved)"
+                : "Active & Acknowledged Emergency Alerts"}
             </h3>
-            <button
-              type="button"
-              onClick={() => loadAlerts(false)}
-              className="text-xs font-semibold text-red-700 hover:underline inline-flex items-center gap-1"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh Alerts</span>
-            </button>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowResolvedAlerts((prev) => !prev)}
+                className="text-xs font-semibold text-gray-700 hover:text-[#008A4B] border border-gray-200 rounded-full px-3 py-1 bg-white"
+              >
+                {showResolvedAlerts ? "Hide Resolved" : "Show Resolved"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadAlerts(false)}
+                className="text-xs font-semibold text-red-700 hover:underline inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh Alerts</span>
+              </button>
+            </div>
           </div>
 
           {alertActionStatus && (
-            <div className="text-xs bg-gray-50 border border-gray-200 rounded-xl p-3 text-gray-800 break-all">
+            <div className="text-xs bg-[#E8F5E9] border border-[#008A4B]/30 rounded-xl p-3 text-[#005C32] font-medium">
               {alertActionStatus}
             </div>
           )}
 
           {loadingAlerts ? (
             <p className="text-sm text-gray-500">Loading alerts...</p>
-          ) : alerts.length === 0 ? (
-            <p className="text-sm text-gray-500">No emergency alerts found.</p>
+          ) : visibleAlerts.length === 0 ? (
+            <p className="text-sm text-gray-500">
+              {showResolvedAlerts
+                ? "No emergency alerts found."
+                : "No open emergency alerts right now. Toggle 'Show Resolved' to view past alerts."}
+            </p>
           ) : (
             <div className="space-y-3">
-              {alerts.map((alert, idx) => {
+              {visibleAlerts.map((alert, idx) => {
                 const alertId = alert.id ?? idx + 1;
                 const alertStatus = String(alert.status ?? "").toUpperCase();
                 const isResolved = alertStatus === "RESOLVED";
-                const isAcknowledged = alertStatus === "ACKNOWLEDGED" || isResolved;
+                const isAcknowledged = alertStatus === "ACKNOWLEDGED";
+                const parsed = parseAlertMessage(alert.message);
+                const studentLabel = String(
+                  alert.student_username ?? alert.student_email ?? "Student"
+                );
+                const studentEmail =
+                  typeof alert.student_email === "string"
+                    ? alert.student_email
+                    : null;
 
                 return (
                   <div
                     key={String(alertId)}
-                    className="border border-red-200 bg-red-50/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className={`rounded-2xl p-4 border flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                      isResolved
+                        ? "border-gray-200 bg-gray-50/80"
+                        : isAcknowledged
+                        ? "border-amber-300 bg-amber-50/50"
+                        : "border-red-200 bg-red-50/50"
+                    }`}
                   >
-                    <div className="text-xs font-mono text-gray-800 break-all">
-                      {JSON.stringify(alert)}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {!isAcknowledged && (
-                        <button
-                          type="button"
-                          onClick={() => updateAlertStatus(alertId, "ACKNOWLEDGED")}
-                          className="px-3 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
+                            isResolved
+                              ? "bg-[#E8F5E9] text-[#005C32]"
+                              : isAcknowledged
+                              ? "bg-amber-100 text-amber-900"
+                              : "bg-red-100 text-red-800"
+                          }`}
                         >
-                          Acknowledge
-                        </button>
-                      )}
-                      {!isResolved ? (
+                          {alertStatus || "ACTIVE"}
+                        </span>
+                        <span className="text-sm font-bold text-[#1F2937]">
+                          {studentLabel}
+                        </span>
+                        {studentEmail && (
+                          <span className="text-xs text-gray-500">
+                            ({studentEmail})
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-sm font-medium text-gray-800">
+                        {parsed.note}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-gray-600">
+                        {parsed.location && (
+                          <span className="inline-flex items-center gap-1 font-medium text-[#005C32]">
+                            <MapPin className="w-3.5 h-3.5" />
+                            <span>{parsed.location}</span>
+                          </span>
+                        )}
+                        <span>
+                          <strong>Sent:</strong> {formatTimestamp(alert.created_at)}
+                        </span>
+                        {alert.acknowledged_by_username && (
+                          <span>
+                            <strong>Ack by:</strong>{" "}
+                            {String(alert.acknowledged_by_username)} (
+                            {formatTimestamp(alert.acknowledged_at)})
+                          </span>
+                        )}
+                        {alert.resolved_by_username && (
+                          <span>
+                            <strong>Resolved by:</strong>{" "}
+                            {String(alert.resolved_by_username)} (
+                            {formatTimestamp(alert.resolved_at)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {!isResolved && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isAcknowledged && (
+                          <button
+                            type="button"
+                            onClick={() => updateAlertStatus(alertId, "ACKNOWLEDGED")}
+                            className="px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition"
+                          >
+                            Acknowledge
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => updateAlertStatus(alertId, "RESOLVED")}
-                          className="px-3 py-1.5 rounded-full bg-[#008A4B] hover:bg-[#005C32] text-white text-xs font-semibold inline-flex items-center gap-1"
+                          className="px-3.5 py-1.5 rounded-full bg-[#008A4B] hover:bg-[#005C32] text-white text-xs font-semibold inline-flex items-center gap-1 transition"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Resolve</span>
                         </button>
-                      ) : (
-                        <span className="px-3 py-1.5 rounded-full bg-[#E8F5E9] text-[#005C32] text-xs font-semibold">
-                          Resolved
-                        </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

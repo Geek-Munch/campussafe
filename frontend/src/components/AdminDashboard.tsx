@@ -8,6 +8,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Users,
+  X,
   XCircle,
 } from "lucide-react";
 import api from "../api/client";
@@ -18,6 +19,7 @@ interface AdminDashboardProps {
 }
 
 type StatsPayload = Record<string, unknown>;
+type KpiKey = "presence" | "overdue" | "alerts" | "visitors";
 
 interface PendingVisitRecord {
   id?: number | string;
@@ -28,6 +30,11 @@ interface PendingVisitRecord {
 interface PendingVisitsResponse {
   individual_visits?: PendingVisitRecord[];
   group_visits?: PendingVisitRecord[];
+}
+
+interface NoShowVisitsResponse {
+  individual_no_shows?: Record<string, unknown>[];
+  group_no_shows?: Record<string, unknown>[];
 }
 
 function asRecord(val: unknown): StatsPayload {
@@ -47,11 +54,30 @@ function pickNumber(obj: StatsPayload, keys: string[], fallback = 0): number {
   return fallback;
 }
 
+function extractArray(data: unknown): Record<string, unknown>[] {
+  if (Array.isArray(data)) return data as Record<string, unknown>[];
+  if (
+    data &&
+    typeof data === "object" &&
+    "results" in data &&
+    Array.isArray((data as { results: unknown }).results)
+  ) {
+    return (data as { results: Record<string, unknown>[] }).results;
+  }
+  return [];
+}
+
 export default function AdminDashboard({ user }: AdminDashboardProps) {
   const [stats, setStats] = useState<StatsPayload>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [rangeLabel, setRangeLabel] = useState<"today" | "7d" | "30d">("today");
+
+  // Clickable KPI drill-down list state
+  const [selectedKpi, setSelectedKpi] = useState<KpiKey | null>(null);
+  const [drillItems, setDrillItems] = useState<Record<string, unknown>[]>([]);
+  const [loadingDrill, setLoadingDrill] = useState(false);
+  const [drillError, setDrillError] = useState<string | null>(null);
 
   // Pending visit approvals state
   const [pendingVisits, setPendingVisits] = useState<PendingVisitRecord[]>([]);
@@ -75,8 +101,71 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     }
   }
 
+  async function loadKpiDetails(kpi: KpiKey) {
+    setSelectedKpi(kpi);
+    setLoadingDrill(true);
+    setDrillError(null);
+    try {
+      if (kpi === "presence") {
+        const res = await api.get("/presence/active/");
+        setDrillItems(extractArray(res.data));
+      } else if (kpi === "overdue") {
+        const res = await api.get("/presence/overdue/");
+        setDrillItems(extractArray(res.data));
+      } else if (kpi === "alerts") {
+        const res = await api.get("/presence/emergency/alerts/");
+        setDrillItems(extractArray(res.data));
+      } else if (kpi === "visitors") {
+        const [activeRes, pendingRes, noShowRes] = await Promise.all([
+          api.get("/presence/active/"),
+          api.get<PendingVisitsResponse>("/visitors/pending-visits/"),
+          api.get<NoShowVisitsResponse>("/visitors/no-show-visits/"),
+        ]);
+        const activeVisitors = extractArray(activeRes.data).filter((row) => {
+          const rt = String(row.record_type ?? "");
+          return rt === "INDIVIDUAL_VISITOR" || rt === "GROUP_VISITOR";
+        });
+        const pendingRows = [
+          ...(Array.isArray(pendingRes.data?.individual_visits)
+            ? pendingRes.data.individual_visits.map((item) => ({
+                ...item,
+                _bucket: "PENDING_INDIVIDUAL",
+              }))
+            : []),
+          ...(Array.isArray(pendingRes.data?.group_visits)
+            ? pendingRes.data.group_visits.map((item) => ({
+                ...item,
+                _bucket: "PENDING_GROUP",
+              }))
+            : []),
+        ];
+        const noShowRows = [
+          ...(Array.isArray(noShowRes.data?.individual_no_shows)
+            ? noShowRes.data.individual_no_shows.map((item) => ({
+                ...item,
+                _bucket: "NO_SHOW_INDIVIDUAL",
+              }))
+            : []),
+          ...(Array.isArray(noShowRes.data?.group_no_shows)
+            ? noShowRes.data.group_no_shows.map((item) => ({
+                ...item,
+                _bucket: "NO_SHOW_GROUP",
+              }))
+            : []),
+        ];
+        setDrillItems([...activeVisitors, ...pendingRows, ...noShowRows]);
+      }
+    } catch {
+      setDrillError("Unable to load records for this metric.");
+      setDrillItems([]);
+    } finally {
+      setLoadingDrill(false);
+    }
+  }
+
   async function loadPendingVisits() {
     setLoadingVisits(true);
+    setVisitFeedback(null);
     try {
       const res = await api.get<PendingVisitsResponse>("/visitors/pending-visits/");
 
@@ -129,7 +218,7 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     }
   }
 
-useEffect(() => {
+  useEffect(() => {
     loadDashboardStats(rangeLabel);
     const interval = window.setInterval(() => {
       loadDashboardStats(rangeLabel);
@@ -137,7 +226,7 @@ useEffect(() => {
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rangeLabel]);
-  
+
   useEffect(() => {
     loadPendingVisits();
   }, []);
@@ -167,7 +256,7 @@ useEffect(() => {
       pickNumber(stats, ["overdue_presence", "overdue_count", "overdue_students"])
     ) + pickNumber(visitorsStats, ["overdue_count"]);
 
-const openAlertsCount =
+  const openAlertsCount =
     pickNumber(
       emergenciesStats,
       ["active_alerts"],
@@ -198,6 +287,13 @@ const openAlertsCount =
   ];
 
   const maxBarValue = Math.max(1, ...breakdownRows.map((r) => r.value));
+
+  const kpiTitles: Record<KpiKey, string> = {
+    presence: "Active Presence Records",
+    overdue: "Overdue Movement & Curfew Records",
+    alerts: "Emergency SOS Alerts History",
+    visitors: "Visitor Activity & Requests",
+  };
 
   return (
     <div className="space-y-6">
@@ -238,6 +334,7 @@ const openAlertsCount =
             onClick={() => {
               loadDashboardStats(rangeLabel);
               loadPendingVisits();
+              if (selectedKpi) loadKpiDetails(selectedKpi);
             }}
             className="p-2 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 transition"
             aria-label="Refresh analytics and visits"
@@ -255,9 +352,17 @@ const openAlertsCount =
         </div>
       )}
 
-      {/* Top KPI Strip */}
+      {/* Top KPI Strip (Clickable for History / Drill-Down) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="border border-gray-200 rounded-2xl p-4 bg-white">
+        <button
+          type="button"
+          onClick={() => loadKpiDetails("presence")}
+          className={`text-left border rounded-2xl p-4 bg-white transition cursor-pointer ${
+            selectedKpi === "presence"
+              ? "border-[#008A4B] ring-2 ring-[#008A4B]/20"
+              : "border-gray-200 hover:border-[#008A4B]/60"
+          }`}
+        >
           <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
             <span>Active Presence</span>
             <Activity className="w-4 h-4 text-[#008A4B]" />
@@ -266,11 +371,19 @@ const openAlertsCount =
             {loading ? "—" : activeCount}
           </div>
           <span className="inline-block mt-2 text-[11px] px-2 py-0.5 rounded-full bg-[#E8F5E9] text-[#005C32] font-medium">
-            Live campus check-ins
+            Live campus check-ins · Click for list
           </span>
-        </div>
+        </button>
 
-        <div className="border border-gray-200 rounded-2xl p-4 bg-white">
+        <button
+          type="button"
+          onClick={() => loadKpiDetails("overdue")}
+          className={`text-left border rounded-2xl p-4 bg-white transition cursor-pointer ${
+            selectedKpi === "overdue"
+              ? "border-amber-500 ring-2 ring-amber-500/20"
+              : "border-gray-200 hover:border-amber-400"
+          }`}
+        >
           <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
             <span>Overdue Movement</span>
             <ClockAlert className="w-4 h-4 text-amber-600" />
@@ -279,11 +392,19 @@ const openAlertsCount =
             {loading ? "—" : overdueCount}
           </div>
           <span className="inline-block mt-2 text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-medium">
-            Requires follow-up
+            Requires follow-up · Click for list
           </span>
-        </div>
+        </button>
 
-        <div className="border border-gray-200 rounded-2xl p-4 bg-white">
+        <button
+          type="button"
+          onClick={() => loadKpiDetails("alerts")}
+          className={`text-left border rounded-2xl p-4 bg-white transition cursor-pointer ${
+            selectedKpi === "alerts"
+              ? "border-red-600 ring-2 ring-red-600/20"
+              : "border-gray-200 hover:border-red-400"
+          }`}
+        >
           <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
             <span>SOS Alerts</span>
             <AlertTriangle className="w-4 h-4 text-red-600" />
@@ -292,11 +413,19 @@ const openAlertsCount =
             {loading ? "—" : openAlertsCount}
           </div>
           <span className="inline-block mt-2 text-[11px] px-2 py-0.5 rounded-full bg-red-50 text-red-700 font-medium">
-            Security dispatch queue
+            Security dispatch queue · Click for list
           </span>
-        </div>
+        </button>
 
-        <div className="border border-gray-200 rounded-2xl p-4 bg-white">
+        <button
+          type="button"
+          onClick={() => loadKpiDetails("visitors")}
+          className={`text-left border rounded-2xl p-4 bg-white transition cursor-pointer ${
+            selectedKpi === "visitors"
+              ? "border-[#005C32] ring-2 ring-[#005C32]/20"
+              : "border-gray-200 hover:border-[#005C32]/60"
+          }`}
+        >
           <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
             <span>Visitors</span>
             <Users className="w-4 h-4 text-[#005C32]" />
@@ -305,10 +434,70 @@ const openAlertsCount =
             {loading ? "—" : visitorsCount}
           </div>
           <span className="inline-block mt-2 text-[11px] px-2 py-0.5 rounded-full bg-[#E8F5E9] text-[#005C32] font-medium">
-            Gate & pass activity
+            Gate & pass activity · Click for list
           </span>
-        </div>
+        </button>
       </div>
+
+      {/* Selected KPI Drill-Down History / List */}
+      {selectedKpi && (
+        <div className="border border-gray-200 rounded-2xl p-5 bg-white space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#1F2937]">
+              {kpiTitles[selectedKpi]} ({drillItems.length})
+            </h3>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => loadKpiDetails(selectedKpi)}
+                className="text-xs font-semibold text-[#008A4B] hover:underline inline-flex items-center gap-1"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingDrill ? "animate-spin" : ""}`} />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedKpi(null)}
+                className="p-1 rounded-full text-gray-500 hover:bg-gray-100"
+                aria-label="Close list"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {loadingDrill ? (
+            <p className="text-xs text-gray-500">Loading records...</p>
+          ) : drillError ? (
+            <p className="text-xs text-red-700">{drillError}</p>
+          ) : drillItems.length === 0 ? (
+            <p className="text-xs text-gray-500">No records found for this metric.</p>
+          ) : (
+            <div className="border border-gray-200 rounded-xl overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#E8F5E9] text-[#005C32] font-semibold">
+                  <tr>
+                    <th className="py-2.5 px-4">ID</th>
+                    <th className="py-2.5 px-4">Record Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {drillItems.map((row, idx) => (
+                    <tr key={String(row.id ?? idx)} className="hover:bg-gray-50">
+                      <td className="py-2.5 px-4 font-medium">
+                        #{String(row.id ?? idx + 1)}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-gray-700 break-all">
+                        {JSON.stringify(row)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pending Visit Approvals (Admin Only) */}
       <div className="border border-gray-200 rounded-2xl p-5 bg-white space-y-3">
