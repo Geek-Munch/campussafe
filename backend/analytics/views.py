@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from visitors.permissions import IsSecurityOrAdmin
 from .services import get_admin_dashboard_stats
-from rest_framework.permissions import IsAuthenticated, IsAdminUser
+from rest_framework.permissions import IsAuthenticated, BasePermission
 from presence.models import EmergencyAlert, PresenceRecord
 from visitors.models import GroupVisit, VisitorVisit
 
@@ -14,9 +14,18 @@ class AdminDashboardStatsView(APIView):
     def get(self, request):
         stats = get_admin_dashboard_stats()
         return Response(stats, status=status.HTTP_200_OK)
+    
+class IsCampusAdmin(BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (user.is_staff or getattr(user, "role", "").upper() == "ADMIN")
+        )
 
 class AdminActivityHistoryView(APIView):
-    permission_classes = [IsAuthenticated, IsAdminUser]
+    permission_classes = [IsAuthenticated, IsCampusAdmin]
 
     def get(self, request):
         category = (request.query_params.get("category") or "ALL").upper()
