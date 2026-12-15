@@ -123,8 +123,8 @@ export default function App() {
               alt="Egerton University logo"
               className="h-11 w-11 object-contain shrink-0 select-none"
             />
-            <div>
-              <span className="font-bold text-[#008A4B] tracking-tight">
+<div className="min-w-0">
+              <span className="font-bold text-[#008A4B] tracking-tight text-sm sm:text-base whitespace-nowrap">
                 CampusSafe
               </span>
               <span className="hidden sm:inline text-xs text-gray-500 ml-2">
@@ -133,17 +133,26 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 text-sm">
-            <span className="text-gray-700">
-              <strong>{user.username}</strong>{" "}
-              <span className="text-xs px-2 py-0.5 rounded-full bg-[#E8F5E9] text-[#005C32] font-medium">
-                {user.role}
+          <div className="flex items-center gap-2 sm:gap-3 text-sm min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <strong className="text-xs sm:text-sm text-gray-800 truncate max-w-[85px] sm:max-w-none">
+                {user.username}
+              </strong>
+              <span className="shrink-0 whitespace-nowrap text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-[#E8F5E9] text-[#005C32] font-semibold">
+                {user.role === "SECURITY_OFFICER" ? (
+                  <>
+                    <span className="sm:hidden">OFFICER</span>
+                    <span className="hidden sm:inline">SECURITY_OFFICER</span>
+                  </>
+                ) : (
+                  user.role
+                )}
               </span>
-            </span>
+            </div>
             <button
               type="button"
               onClick={handleLogout}
-              className="px-3.5 py-1.5 rounded-full border border-gray-300 text-gray-700 hover:bg-gray-50 transition text-xs font-medium"
+              className="shrink-0 whitespace-nowrap px-3 sm:px-3.5 py-1.5 rounded-full border border-gray-300 text-gray-700 hover:bg-gray-50 transition text-xs font-semibold"
             >
               Sign Out
             </button>
