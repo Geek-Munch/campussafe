@@ -9,7 +9,7 @@ from .permissions import IsStudent
 from .serializers import StudentMovementSerializer, PresenceRecordSerializer, EmergencyAlertSerializer
 from .services import issue_student_qr_token, process_student_movement, trigger_emergency_alert, update_alert_status, update_alert_status, get_overdue_presence_records, process_physical_id_scan
 from rest_framework.generics import ListAPIView, ValidationError
-
+from visitors.models import GroupVisit, VisitorVisit
 class StudentQRTokenView(APIView):
     permission_classes = [IsAuthenticated, IsStudent]
 
@@ -59,21 +59,70 @@ class ProcessStudentMovementView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-        
-class ActivePresenceListView(ListAPIView):
-    permission_classes = [IsAuthenticated, IsSecurityOrAdmin]
-    serializer_class = PresenceRecordSerializer
 
-    def get_queryset(self):
+
+def _serialize_visitor_presence(visit_status):
+    records = []
+
+    individuals = VisitorVisit.objects.filter(
+        visit_status=visit_status
+    ).select_related("visitor").order_by("-actual_arrival")
+
+    for visit in individuals:
+        records.append({
+            "id": f"visitor-{visit.id}",
+            "visit_id": visit.id,
+            "record_type": "INDIVIDUAL_VISITOR",
+            "username": visit.visitor.username,
+            "full_name": visit.visitor.get_full_name() or visit.visitor.username,
+            "role": "VISITOR",
+            "purpose": visit.purpose,
+            "host_name": visit.host_name,
+            "host_department": visit.host_department,
+            "status": visit.visit_status,
+            "check_in_time": visit.actual_arrival or visit.expected_arrival,
+            "expected_departure": visit.expected_departure,
+        })
+
+    groups = GroupVisit.objects.filter(
+        visit_status=visit_status
+    ).select_related("group_leader").order_by("-actual_arrival")
+
+    for group in groups:
+        active_headcount = max(group.checked_in_count - group.checked_out_count, 0)
+        records.append({
+            "id": f"group-{group.id}",
+            "visit_id": group.id,
+            "record_type": "GROUP_VISITOR",
+            "username": group.organization_name,
+            "full_name": f"{group.organization_name} ({active_headcount} active)",
+            "role": "GROUP_VISITOR",
+            "purpose": group.purpose,
+            "host_name": group.group_leader.get_full_name() or group.group_leader.username,
+            "headcount": active_headcount,
+            "status": group.visit_status,
+            "check_in_time": group.actual_arrival or group.expected_arrival,
+            "expected_departure": group.expected_departure,
+        })
+
+    return records
+
+
+class ActivePresenceListView(APIView):
+    permission_classes = [IsAuthenticated, IsSecurityOrAdmin]
+
+    def get(self, request):
         queryset = PresenceRecord.objects.filter(
             status=PresenceRecord.Status.CHECKED_IN
         ).select_related("user", "entry_gate", "checked_in_by").order_by("-check_in_time")
-        
-        gate_id = self.request.query_params.get("gate_id")
+
+        gate_id = request.query_params.get("gate_id")
         if gate_id:
             queryset = queryset.filter(entry_gate_id=gate_id)
-            
-        return queryset
+
+        records = list(PresenceRecordSerializer(queryset, many=True).data)
+        records.extend(_serialize_visitor_presence(VisitorVisit.VisitStatus.ACTIVE))
+        return Response(records, status=status.HTTP_200_OK)
 
 
 class MyPresenceHistoryView(ListAPIView):
@@ -138,18 +187,19 @@ class UpdateEmergencyAlertView(APIView):
             status=status.HTTP_200_OK,
         )
         
-class OverduePresenceListView(ListAPIView):
+class OverduePresenceListView(APIView):
     permission_classes = [IsAuthenticated, IsSecurityOrAdmin]
-    serializer_class = PresenceRecordSerializer
 
-    def get_queryset(self):
-        # Optional custom thresholds via query params
-        commuter_hours = int(self.request.query_params.get("commuter_hours", 14))
-        residential_hours = int(self.request.query_params.get("residential_hours", 48))
-        return get_overdue_presence_records(
+    def get(self, request):
+        commuter_hours = int(request.query_params.get("commuter_hours", 14))
+        residential_hours = int(request.query_params.get("residential_hours", 48))
+        queryset = get_overdue_presence_records(
             commuter_hours=commuter_hours,
             residential_hours=residential_hours,
         )
+        records = list(PresenceRecordSerializer(queryset, many=True).data)
+        records.extend(_serialize_visitor_presence(VisitorVisit.VisitStatus.OVERDUE))
+        return Response(records, status=status.HTTP_200_OK)
         
 class PhysicalIDScanView(APIView):
     permission_classes = [IsAuthenticated, IsSecurityOrAdmin]
