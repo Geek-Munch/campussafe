@@ -855,14 +855,14 @@ export default function SecurityOfficerDashboard({
                         <span>
                           <strong>Sent:</strong> {formatTimestamp(alert.created_at)}
                         </span>
-                        {alert.acknowledged_by_username && (
+                         {Boolean(alert.acknowledged_by_username) && (
                           <span>
                             <strong>Ack by:</strong>{" "}
                             {String(alert.acknowledged_by_username)} (
                             {formatTimestamp(alert.acknowledged_at)})
                           </span>
                         )}
-                        {alert.resolved_by_username && (
+                        {Boolean(alert.resolved_by_username) && (
                           <span>
                             <strong>Resolved by:</strong>{" "}
                             {String(alert.resolved_by_username)} (
