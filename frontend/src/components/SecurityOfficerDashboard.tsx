@@ -350,24 +350,6 @@ async function loadAlerts(preserveBanner = false) {
     }
   }
 
-  async function updateAlertStatus(
-    alertId: number | string,
-    statusValue: "ACKNOWLEDGED" | "RESOLVED"
-  ) {
-    setAlertActionStatus(null);
-    try {
-      await api.patch(`/presence/emergency/alerts/${alertId}/update/`, {
-        status: statusValue,
-      });
-      setAlertActionStatus(`Alert #${alertId} updated to ${statusValue}.`);
-      loadAlerts();
-    } catch (err: unknown) {
-      setAlertActionStatus(
-        formatApiError(err, `Could not update alert #${alertId}.`)
-      );
-    }
-  }
-
   async function loadVisitors() {
     setLoadingVisitors(true);
     try {
@@ -743,7 +725,7 @@ async function loadAlerts(preserveBanner = false) {
             </h3>
             <button
               type="button"
-              onClick={loadAlerts}
+              onClick={() => loadAlerts(false)}
               className="text-xs font-semibold text-red-700 hover:underline inline-flex items-center gap-1"
             >
               <RefreshCw className="w-3.5 h-3.5" />
