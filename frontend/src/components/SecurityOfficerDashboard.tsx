@@ -296,7 +296,7 @@ export default function SecurityOfficerDashboard({
     }
   }
 
-async function loadAlerts(preserveBanner = false) {
+  async function loadAlerts(preserveBanner = false) {
     setLoadingAlerts(true);
     if (!preserveBanner) {
       setAlertActionStatus(null);
@@ -747,6 +747,10 @@ async function loadAlerts(preserveBanner = false) {
             <div className="space-y-3">
               {alerts.map((alert, idx) => {
                 const alertId = alert.id ?? idx + 1;
+                const alertStatus = String(alert.status ?? "").toUpperCase();
+                const isResolved = alertStatus === "RESOLVED";
+                const isAcknowledged = alertStatus === "ACKNOWLEDGED" || isResolved;
+
                 return (
                   <div
                     key={String(alertId)}
@@ -756,21 +760,29 @@ async function loadAlerts(preserveBanner = false) {
                       {JSON.stringify(alert)}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => updateAlertStatus(alertId, "ACKNOWLEDGED")}
-                        className="px-3 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
-                      >
-                        Acknowledge
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateAlertStatus(alertId, "RESOLVED")}
-                        className="px-3 py-1.5 rounded-full bg-[#008A4B] hover:bg-[#005C32] text-white text-xs font-semibold inline-flex items-center gap-1"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Resolve</span>
-                      </button>
+                      {!isAcknowledged && (
+                        <button
+                          type="button"
+                          onClick={() => updateAlertStatus(alertId, "ACKNOWLEDGED")}
+                          className="px-3 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                        >
+                          Acknowledge
+                        </button>
+                      )}
+                      {!isResolved ? (
+                        <button
+                          type="button"
+                          onClick={() => updateAlertStatus(alertId, "RESOLVED")}
+                          className="px-3 py-1.5 rounded-full bg-[#008A4B] hover:bg-[#005C32] text-white text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Resolve</span>
+                        </button>
+                      ) : (
+                        <span className="px-3 py-1.5 rounded-full bg-[#E8F5E9] text-[#005C32] text-xs font-semibold">
+                          Resolved
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
