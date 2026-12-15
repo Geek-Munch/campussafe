@@ -5,6 +5,7 @@ import {
   BarChart3,
   CheckCircle2,
   ClockAlert,
+  History,
   RefreshCw,
   ShieldCheck,
   Users,
@@ -20,6 +21,24 @@ interface AdminDashboardProps {
 
 type StatsPayload = Record<string, unknown>;
 type KpiKey = "presence" | "overdue" | "alerts" | "visitors";
+type HistoryCategory = "ALL" | "PRESENCE" | "VISITORS" | "ALERTS";
+
+interface ActivityEventRecord {
+  id: string;
+  category: "PRESENCE" | "INDIVIDUAL_VISITOR" | "GROUP_VISITOR" | "SOS_ALERT" | string;
+  actor: string;
+  role?: string;
+  status: string;
+  method?: string;
+  entry_gate?: string | null;
+  exit_gate?: string | null;
+  purpose?: string;
+  host?: string;
+  message?: string | null;
+  acknowledged_by?: string | null;
+  resolved_by?: string | null;
+  timestamp: string;
+}
 
 interface PendingVisitRecord {
   id?: number | string;
@@ -54,17 +73,23 @@ function pickNumber(obj: StatsPayload, keys: string[], fallback = 0): number {
   return fallback;
 }
 
-function extractArray(data: unknown): Record<string, unknown>[] {
-  if (Array.isArray(data)) return data as Record<string, unknown>[];
+function extractArray<T = Record<string, unknown>>(data: unknown): T[] {
+  if (Array.isArray(data)) return data as T[];
   if (
     data &&
     typeof data === "object" &&
     "results" in data &&
     Array.isArray((data as { results: unknown }).results)
   ) {
-    return (data as { results: Record<string, unknown>[] }).results;
+    return (data as { results: unknown }).results as T[];
   }
   return [];
+}
+
+function formatDateTime(val: unknown): string {
+  if (typeof val !== "string" || !val) return "—";
+  const parsed = new Date(val);
+  return Number.isNaN(parsed.getTime()) ? val : parsed.toLocaleString();
 }
 
 export default function AdminDashboard({ user }: AdminDashboardProps) {
@@ -78,6 +103,12 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
   const [drillItems, setDrillItems] = useState<Record<string, unknown>[]>([]);
   const [loadingDrill, setLoadingDrill] = useState(false);
   const [drillError, setDrillError] = useState<string | null>(null);
+
+  // Unified Campus Activity & Audit History state
+  const [historyCategory, setHistoryCategory] = useState<HistoryCategory>("ALL");
+  const [activityEvents, setActivityEvents] = useState<ActivityEventRecord[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   // Pending visit approvals state
   const [pendingVisits, setPendingVisits] = useState<PendingVisitRecord[]>([]);
@@ -101,10 +132,34 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     }
   }
 
+  async function loadActivityHistory(category: HistoryCategory = historyCategory) {
+    setHistoryError(null);
+    setLoadingHistory(true);
+    try {
+      const res = await api.get("/analytics/activity-history/", {
+        params: { category, limit: 60 },
+      });
+      setActivityEvents(extractArray<ActivityEventRecord>(res.data));
+    } catch {
+      setHistoryError(
+        "Unable to load /api/analytics/activity-history/. Confirm the backend route is deployed."
+      );
+      setActivityEvents([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
+
   async function loadKpiDetails(kpi: KpiKey) {
     setSelectedKpi(kpi);
     setLoadingDrill(true);
     setDrillError(null);
+
+    // Sync the Activity History filter pill with the clicked KPI card
+    if (kpi === "presence" || kpi === "overdue") setHistoryCategory("PRESENCE");
+    if (kpi === "alerts") setHistoryCategory("ALERTS");
+    if (kpi === "visitors") setHistoryCategory("VISITORS");
+
     try {
       if (kpi === "presence") {
         const res = await api.get("/presence/active/");
@@ -209,6 +264,7 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
       );
       loadPendingVisits();
       loadDashboardStats(rangeLabel);
+      loadActivityHistory(historyCategory);
     } catch (err: unknown) {
       const detail =
         err && typeof err === "object" && "response" in err
@@ -226,6 +282,11 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rangeLabel]);
+
+  useEffect(() => {
+    loadActivityHistory(historyCategory);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyCategory]);
 
   useEffect(() => {
     loadPendingVisits();
@@ -295,6 +356,48 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     visitors: "Visitor Activity & Requests",
   };
 
+  function renderCategoryBadge(cat: string) {
+    if (cat === "SOS_ALERT") {
+      return (
+        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800">
+          SOS ALERT
+        </span>
+      );
+    }
+    if (cat === "INDIVIDUAL_VISITOR" || cat === "GROUP_VISITOR") {
+      return (
+        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-[#005C32]">
+          {cat === "GROUP_VISITOR" ? "GROUP VISIT" : "VISITOR"}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-800">
+        PRESENCE
+      </span>
+    );
+  }
+
+  function renderEventSummary(ev: ActivityEventRecord): string {
+    if (ev.category === "SOS_ALERT") {
+      const parts = [ev.message || "Emergency SOS triggered"];
+      if (ev.acknowledged_by) parts.push(`Ack: ${ev.acknowledged_by}`);
+      if (ev.resolved_by) parts.push(`Resolved: ${ev.resolved_by}`);
+      return parts.join(" · ");
+    }
+    if (ev.category === "INDIVIDUAL_VISITOR" || ev.category === "GROUP_VISITOR") {
+      const parts: string[] = [];
+      if (ev.purpose) parts.push(ev.purpose);
+      if (ev.host) parts.push(`Host: ${ev.host}`);
+      return parts.join(" · ") || "Visitor movement";
+    }
+    const parts: string[] = [];
+    if (ev.method) parts.push(`Method: ${ev.method}`);
+    if (ev.entry_gate) parts.push(`In: ${ev.entry_gate}`);
+    if (ev.exit_gate) parts.push(`Out: ${ev.exit_gate}`);
+    return parts.join(" · ") || "Campus gate movement";
+  }
+
   return (
     <div className="space-y-6">
       {/* Header + Period Switcher */}
@@ -334,13 +437,16 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
             onClick={() => {
               loadDashboardStats(rangeLabel);
               loadPendingVisits();
+              loadActivityHistory(historyCategory);
               if (selectedKpi) loadKpiDetails(selectedKpi);
             }}
             className="p-2 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 transition"
-            aria-label="Refresh analytics and visits"
+            aria-label="Refresh analytics and activity history"
           >
             <RefreshCw
-              className={`w-4 h-4 ${loading || loadingVisits ? "animate-spin" : ""}`}
+              className={`w-4 h-4 ${
+                loading || loadingVisits || loadingHistory ? "animate-spin" : ""
+              }`}
             />
           </button>
         </div>
@@ -352,7 +458,7 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
         </div>
       )}
 
-      {/* Top KPI Strip (Clickable for History / Drill-Down) */}
+      {/* Top KPI Strip (Clickable for Live List + History Sync) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
@@ -439,7 +545,7 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
         </button>
       </div>
 
-      {/* Selected KPI Drill-Down History / List */}
+      {/* Selected KPI Live Drill-Down List */}
       {selectedKpi && (
         <div className="border border-gray-200 rounded-2xl p-5 bg-white space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -471,7 +577,7 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
           ) : drillError ? (
             <p className="text-xs text-red-700">{drillError}</p>
           ) : drillItems.length === 0 ? (
-            <p className="text-xs text-gray-500">No records found for this metric.</p>
+            <p className="text-xs text-gray-500">No active records found for this metric.</p>
           ) : (
             <div className="border border-gray-200 rounded-xl overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -498,6 +604,101 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
           )}
         </div>
       )}
+
+      {/* Unified Campus Activity & Audit History */}
+      <div className="border border-gray-200 rounded-2xl p-5 bg-white space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#1F2937] flex items-center gap-2">
+              <History className="w-4 h-4 text-[#008A4B]" />
+              <span>Campus Activity & Audit History ({activityEvents.length})</span>
+            </h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Full chronological log across student presence, individual & group visitors, and SOS alerts.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: "ALL", label: "All Activity" },
+                { key: "PRESENCE", label: "Presence" },
+                { key: "VISITORS", label: "Visitors" },
+                { key: "ALERTS", label: "SOS Alerts" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setHistoryCategory(tab.key)}
+                className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
+                  historyCategory === tab.key
+                    ? "bg-[#008A4B] text-white"
+                    : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => loadActivityHistory(historyCategory)}
+              className="ml-1 text-xs font-semibold text-[#008A4B] hover:underline inline-flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {historyError && (
+          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">
+            {historyError}
+          </div>
+        )}
+
+        {loadingHistory ? (
+          <p className="text-xs text-gray-500">Loading activity history...</p>
+        ) : activityEvents.length === 0 ? (
+          <p className="text-xs text-gray-500">No historical records found for this filter.</p>
+        ) : (
+          <div className="border border-gray-200 rounded-xl overflow-x-auto max-h-96">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#E8F5E9] text-[#005C32] font-semibold sticky top-0">
+                <tr>
+                  <th className="py-2.5 px-3.5">Time</th>
+                  <th className="py-2.5 px-3.5">Category</th>
+                  <th className="py-2.5 px-3.5">Person / Group</th>
+                  <th className="py-2.5 px-3.5">Status</th>
+                  <th className="py-2.5 px-3.5">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {activityEvents.map((ev) => (
+                  <tr key={ev.id} className="hover:bg-gray-50">
+                    <td className="py-2.5 px-3.5 whitespace-nowrap text-gray-600">
+                      {formatDateTime(ev.timestamp)}
+                    </td>
+                    <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      {renderCategoryBadge(ev.category)}
+                    </td>
+                    <td className="py-2.5 px-3.5 font-semibold text-[#1F2937]">
+                      {ev.actor}
+                    </td>
+                    <td className="py-2.5 px-3.5 whitespace-nowrap font-medium text-gray-700">
+                      {ev.status}
+                    </td>
+                    <td className="py-2.5 px-3.5 text-gray-600">
+                      {renderEventSummary(ev)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {/* Pending Visit Approvals (Admin Only) */}
       <div className="border border-gray-200 rounded-2xl p-5 bg-white space-y-3">
