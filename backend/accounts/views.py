@@ -79,9 +79,11 @@ class GoogleVisitorAuthView(APIView):
                 {"detail": "Google credential token is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not settings.GOOGLE_CLIENT_ID:
+
+        client_id = getattr(settings, "GOOGLE_CLIENT_ID", "").strip()
+        if not client_id:
             return Response(
-                {"detail": "Google Sign-In is not configured on the server."},
+                {"detail": "GOOGLE_CLIENT_ID is not set in Django settings."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
@@ -89,11 +91,11 @@ class GoogleVisitorAuthView(APIView):
             idinfo = id_token.verify_oauth2_token(
                 credential,
                 google_requests.Request(),
-                settings.GOOGLE_CLIENT_ID,
+                client_id,
             )
-        except ValueError:
+        except Exception as exc:
             return Response(
-                {"detail": "Invalid or expired Google token."},
+                {"detail": f"Google token verification failed: {exc}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -107,7 +109,7 @@ class GoogleVisitorAuthView(APIView):
         first_name = (idinfo.get("given_name") or "").strip()
         last_name = (idinfo.get("family_name") or "").strip()
 
-        user = User.objects.filter(email__iexact=email).first()
+        user = User.objects.filter(email__iexact=email).order_by("id").first()
         if user:
             if user.role != "VISITOR":
                 return Response(
