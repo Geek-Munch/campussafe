@@ -15,6 +15,7 @@ import type { UserProfile } from "../types/auth";
 
 interface StudentDashboardProps {
   user: UserProfile;
+  onUserUpdated?: (updatedUser: UserProfile) => void;
 }
 
 interface QRTokenResponse {
@@ -57,8 +58,23 @@ function extractQrPayload(data: QRTokenResponse): string {
   return data.token || data.qr_token || data.code || "";
 }
 
-export default function StudentDashboard({ user }: StudentDashboardProps) {
+export default function StudentDashboard({
+  user,
+  onUserUpdated,
+}: StudentDashboardProps) {
   const [activeTab, setActiveTab] = useState<"qr" | "history" | "visits">("qr");
+
+  // Student Reg No & Residence profile setup state
+  const [profileOpen, setProfileOpen] = useState(!user.student_id_number);
+  const [regNoInput, setRegNoInput] = useState(user.student_id_number || "");
+  const [isResidentialInput, setIsResidentialInput] = useState<boolean>(
+    Boolean(user.is_residential)
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
 
   // QR pass state
   const [qrPayload, setQrPayload] = useState<string>("");
@@ -71,7 +87,10 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
   const [sosMessage, setSosMessage] = useState("");
   const [sosLocation, setSosLocation] = useState("");
   const [sendingSos, setSendingSos] = useState(false);
-  const [sosFeedback, setSosFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [sosFeedback, setSosFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
   const [myAlerts, setMyAlerts] = useState<EmergencyAlertRecord[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
 
@@ -81,6 +100,39 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
 
+  async function handleSaveStudentProfile(e: FormEvent) {
+    e.preventDefault();
+    setProfileFeedback(null);
+    setSavingProfile(true);
+    try {
+      const res = await api.patch<UserProfile>("/accounts/me/", {
+        student_id_number: regNoInput.trim().toUpperCase(),
+        is_residential: isResidentialInput,
+      });
+      onUserUpdated?.(res.data);
+      setProfileFeedback({
+        type: "ok",
+        text: "Registration number and residence status saved.",
+      });
+      setProfileOpen(false);
+    } catch (err: unknown) {
+      const detail =
+        err && typeof err === "object" && "response" in err
+          ? JSON.stringify(
+              (err as { response?: { data?: unknown } }).response?.data
+            )
+          : null;
+      setProfileFeedback({
+        type: "err",
+        text:
+          detail ||
+          "Could not save profile. Use format S13/03005/23 and ensure the Reg No is unique.",
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
   async function generateQrPass() {
     setQrError(null);
     setLoadingQr(true);
@@ -88,14 +140,18 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
       const res = await api.post<QRTokenResponse>("/presence/student-qr/", {});
       const payload = extractQrPayload(res.data);
       if (!payload) {
-        setQrError("Token created, but response field name needs checking in /api/docs/.");
+        setQrError(
+          "Token created, but response field name needs checking in /api/docs/."
+        );
         setQrPayload(JSON.stringify(res.data));
       } else {
         setQrPayload(payload);
       }
       setQrExpiresAt(res.data.expires_at ?? null);
     } catch {
-      setQrError("Could not generate QR token. Check /presence/student-qr/ and student role permissions.");
+      setQrError(
+        "Could not generate QR token. Check /presence/student-qr/ and student role permissions."
+      );
     } finally {
       setLoadingQr(false);
     }
@@ -159,7 +215,9 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
     setSosFeedback(null);
     setSendingSos(true);
     const combinedMessage = sosLocation.trim()
-      ? `[${sosLocation.trim()}] ${sosMessage.trim() || "Emergency assistance requested"}`
+      ? `[${sosLocation.trim()}] ${
+          sosMessage.trim() || "Emergency assistance requested"
+        }`
       : sosMessage.trim() || "Emergency assistance requested";
 
     try {
@@ -200,13 +258,28 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
           </h2>
           <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-gray-600">
             <span>
-              <strong>Reg / ID:</strong> {user.student_id_number || "Not assigned"}
+              <strong>Reg / ID:</strong>{" "}
+              {user.student_id_number || "Not assigned"}
             </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#E8F5E9] text-[#005C32] font-medium">
               <Home className="w-3 h-3" />
-              {user.is_residential ? "Residential Student" : "Commuter Student"}
+              {user.is_residential
+                ? "Residential Student"
+                : "Commuter Student"}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                setProfileFeedback(null);
+                setRegNoInput(user.student_id_number || "");
+                setIsResidentialInput(Boolean(user.is_residential));
+                setProfileOpen((prev) => !prev);
+              }}
+              className="text-[#008A4B] font-semibold hover:underline"
+            >
+              {profileOpen ? "Hide Profile Form" : "Update Reg No / Residence"}
+            </button>
           </div>
         </div>
 
@@ -222,6 +295,79 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
           <span>Emergency SOS</span>
         </button>
       </div>
+
+      {/* Inline Student Reg No & Residence Setup Card */}
+      {profileOpen && (
+        <form
+          onSubmit={handleSaveStudentProfile}
+          className="border border-[#008A4B]/30 bg-[#F9FAFB] rounded-2xl p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#005C32]">
+              Student Registration & Residence Details
+            </h3>
+            {user.student_id_number && (
+              <button
+                type="button"
+                onClick={() => setProfileOpen(false)}
+                className="text-xs text-gray-500 hover:underline"
+              >
+                Close
+              </button>
+            )}
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Registration Number
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., S13/03005/23"
+                value={regNoInput}
+                onChange={(e) => setRegNoInput(e.target.value)}
+                required
+                className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-[#008A4B]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Residence Category
+              </label>
+              <select
+                value={isResidentialInput ? "RESIDENTIAL" : "COMMUTER"}
+                onChange={(e) =>
+                  setIsResidentialInput(e.target.value === "RESIDENTIAL")
+                }
+                className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:border-[#008A4B]"
+              >
+                <option value="RESIDENTIAL">Residential (On-Campus Hostel)</option>
+                <option value="COMMUTER">Non-Residential / Commuter</option>
+              </select>
+            </div>
+          </div>
+          {profileFeedback && (
+            <p
+              className={`text-xs font-medium break-all ${
+                profileFeedback.type === "ok"
+                  ? "text-[#005C32]"
+                  : "text-red-700"
+              }`}
+            >
+              {profileFeedback.text}
+            </p>
+          )}
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="bg-[#008A4B] hover:bg-[#005C32] disabled:opacity-60 text-white text-xs font-semibold px-4 py-2 rounded-full transition"
+            >
+              {savingProfile ? "Saving..." : "Save Student Details"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Live SOS Acknowledgment / Resolution Notification Banner */}
       {latestAlert && (
@@ -258,10 +404,14 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
               {latestAlert.status === "ACKNOWLEDGED" ? (
                 <>
                   Security officer{" "}
-                  <strong>{latestAlert.acknowledged_by_username || "on duty"}</strong>{" "}
+                  <strong>
+                    {latestAlert.acknowledged_by_username || "on duty"}
+                  </strong>{" "}
                   acknowledged your alert
                   {latestAlert.acknowledged_at
-                    ? ` at ${new Date(latestAlert.acknowledged_at).toLocaleString()}`
+                    ? ` at ${new Date(
+                        latestAlert.acknowledged_at
+                      ).toLocaleString()}`
                     : ""}
                   . Help is being coordinated.
                 </>
@@ -290,7 +440,9 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
             onClick={() => loadMyAlerts()}
             className="text-xs font-semibold underline inline-flex items-center gap-1 self-start sm:self-center shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingAlerts ? "animate-spin" : ""}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${loadingAlerts ? "animate-spin" : ""}`}
+            />
             <span>Refresh Status</span>
           </button>
         </div>
@@ -318,7 +470,10 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
             </button>
           </div>
 
-          <form onSubmit={handleTriggerSos} className="mt-4 grid sm:grid-cols-2 gap-3">
+          <form
+            onSubmit={handleTriggerSos}
+            className="mt-4 grid sm:grid-cols-2 gap-3"
+          >
             <div>
               <label className="block text-xs font-medium text-gray-700 mb-1">
                 Location / Zone (optional)
@@ -439,7 +594,8 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
 
             {qrExpiresAt && (
               <p className="text-xs text-gray-500">
-                <strong>Expires:</strong> {new Date(qrExpiresAt).toLocaleString()}
+                <strong>Expires:</strong>{" "}
+                {new Date(qrExpiresAt).toLocaleString()}
               </p>
             )}
 
@@ -455,7 +611,9 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
               disabled={loadingQr}
               className="bg-[#008A4B] hover:bg-[#005C32] disabled:opacity-60 text-white text-sm font-semibold px-5 py-2.5 rounded-full inline-flex items-center gap-2 transition"
             >
-              <RefreshCw className={`w-4 h-4 ${loadingQr ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`w-4 h-4 ${loadingQr ? "animate-spin" : ""}`}
+              />
               <span>Generate New QR Pass</span>
             </button>
           </div>
@@ -486,7 +644,9 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
               {listError}
             </p>
           ) : historyItems.length === 0 ? (
-            <p className="text-sm text-gray-500 py-4">No movement records found.</p>
+            <p className="text-sm text-gray-500 py-4">
+              No movement records found.
+            </p>
           ) : (
             <div className="border border-gray-200 rounded-xl overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -498,7 +658,10 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {historyItems.map((item, idx) => (
-                    <tr key={String(item.id ?? idx)} className="hover:bg-gray-50">
+                    <tr
+                      key={String(item.id ?? idx)}
+                      className="hover:bg-gray-50"
+                    >
                       <td className="py-2.5 px-4 font-medium text-gray-800">
                         #{String(item.id ?? idx + 1)}
                       </td>
@@ -548,7 +711,10 @@ export default function StudentDashboard({ user }: StudentDashboardProps) {
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {visitItems.map((item, idx) => (
-                    <tr key={String(item.id ?? idx)} className="hover:bg-gray-50">
+                    <tr
+                      key={String(item.id ?? idx)}
+                      className="hover:bg-gray-50"
+                    >
                       <td className="py-2.5 px-4 font-medium text-gray-800">
                         #{String(item.id ?? idx + 1)}
                       </td>

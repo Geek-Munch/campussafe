@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   BellRing,
@@ -17,6 +17,38 @@ import type { UserProfile } from "./types/auth";
 
 type AuthMode = "login" | "signup";
 
+interface GoogleCredentialResponse {
+  credential?: string;
+}
+
+interface GoogleAccountsId {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: GoogleCredentialResponse) => void;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      theme?: "outline" | "filled_blue" | "filled_black";
+      size?: "large" | "medium" | "small";
+      text?: "signin_with" | "signup_with" | "continue_with" | "signin";
+      width?: number;
+    }
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: GoogleAccountsId;
+      };
+    };
+  }
+}
+
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+
 export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
@@ -32,6 +64,7 @@ export default function App() {
   const [lastName, setLastName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     fetchCurrentUser().then((profile) => {
@@ -39,6 +72,77 @@ export default function App() {
       setCheckingSession(false);
     });
   }, []);
+
+  async function handleGoogleCredential(credential: string) {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await api.post<{
+        access: string;
+        refresh: string;
+        user: UserProfile;
+      }>("/accounts/google-visitor/", { credential });
+      localStorage.setItem("access_token", res.data.access);
+      localStorage.setItem("refresh_token", res.data.refresh);
+      setUser(res.data.user);
+      closeAuthModal();
+    } catch (err: unknown) {
+      const backendDetail =
+        err && typeof err === "object" && "response" in err
+          ? JSON.stringify(
+              (err as { response?: { data?: unknown } }).response?.data
+            )
+          : null;
+      setError(backendDetail || "Google Sign-In failed. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!loginOpen || roleHint !== "Visitor" || !GOOGLE_CLIENT_ID) return;
+
+    function mountGoogleButton() {
+      const googleId = window.google?.accounts?.id;
+      if (!googleId || !googleBtnRef.current) return;
+      googleBtnRef.current.innerHTML = "";
+      googleId.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: (response) => {
+          if (response.credential) {
+            void handleGoogleCredential(response.credential);
+          }
+        },
+      });
+      googleId.renderButton(googleBtnRef.current, {
+        theme: "outline",
+        size: "large",
+        text: "continue_with",
+        width: 340,
+      });
+    }
+
+    if (window.google?.accounts?.id) {
+      mountGoogleButton();
+      return;
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener("load", mountGoogleButton);
+      return () => existing.removeEventListener("load", mountGoogleButton);
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = mountGoogleButton;
+    document.body.appendChild(script);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loginOpen, roleHint, authMode]);
 
   function openAuthModal(hint?: string, mode: AuthMode = "login") {
     const resolvedHint = hint ?? null;
@@ -64,12 +168,27 @@ export default function App() {
       const isVisitorSignup = roleHint === "Visitor" && authMode === "signup";
 
       if (isVisitorSignup) {
+        const cleanEmail = email.trim().toLowerCase();
+        const cleanFirst = firstName.trim();
+        const cleanLast = lastName.trim();
+
+        if (!cleanFirst || !cleanLast) {
+          setError("First name and last name are required.");
+          setSubmitting(false);
+          return;
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          setError("Please enter a valid email address.");
+          setSubmitting(false);
+          return;
+        }
+
         await api.post("/accounts/register-visitor/", {
           username: cleanUsername,
-          email: email.trim(),
+          email: cleanEmail,
           password,
-          first_name: firstName.trim(),
-          last_name: lastName.trim(),
+          first_name: cleanFirst,
+          last_name: cleanLast,
         });
       }
 
@@ -92,7 +211,7 @@ export default function App() {
         backendDetail ||
           (roleHint === "Visitor" && authMode === "signup"
             ? "Could not create visitor account. Check username, email, or backend status."
-            : "Invalid username or password, or backend server is unreachable.")
+            : "Invalid registration number / username or password, or backend server is unreachable.")
       );
     } finally {
       setSubmitting(false);
@@ -116,14 +235,14 @@ export default function App() {
   if (user) {
     return (
       <div className="min-h-screen bg-[#F9FAFB] text-[#1F2937] flex flex-col">
-        <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <header className="bg-white border-b border-gray-200 px-3 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <img
               src={egertonLogo}
               alt="Egerton University logo"
-              className="h-11 w-11 object-contain shrink-0 select-none"
+              className="h-9 w-9 sm:h-11 sm:w-11 object-contain shrink-0 select-none"
             />
-<div className="min-w-0">
+            <div className="min-w-0">
               <span className="font-bold text-[#008A4B] tracking-tight text-sm sm:text-base whitespace-nowrap">
                 CampusSafe
               </span>
@@ -136,7 +255,7 @@ export default function App() {
           <div className="flex items-center gap-2 sm:gap-3 text-sm min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <strong className="text-xs sm:text-sm text-gray-800 truncate max-w-[85px] sm:max-w-none">
-                {user.username}
+                {user.student_id_number || user.username}
               </strong>
               <span className="shrink-0 whitespace-nowrap text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-[#E8F5E9] text-[#005C32] font-semibold">
                 {user.role === "SECURITY_OFFICER" ? (
@@ -161,7 +280,10 @@ export default function App() {
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8">
           <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
-            <RoleDashboard user={user} />
+            <RoleDashboard
+              user={user}
+              onUserUpdated={(updated) => setUser(updated)}
+            />
           </div>
         </main>
       </div>
@@ -169,6 +291,11 @@ export default function App() {
   }
 
   const showVisitorSignup = roleHint === "Visitor" && authMode === "signup";
+  const identifierLabel = showVisitorSignup
+    ? "Username"
+    : roleHint === "Student"
+    ? "Registration Number (e.g., S13/03005/23)"
+    : "Registration Number or Username";
 
   // Landing Page
   return (
@@ -380,8 +507,8 @@ export default function App() {
             <div>
               <h3 className="font-bold text-base text-[#005C32]">Students</h3>
               <p className="text-xs text-gray-700 mt-2 leading-relaxed">
-                Request rotating QR tokens, check personal movement history, and
-                trigger emergency SOS alerts.
+                Sign in with your registration number, request rotating QR tokens,
+                and trigger emergency SOS alerts.
               </p>
             </div>
             <button
@@ -438,7 +565,7 @@ export default function App() {
             <div>
               <h3 className="font-bold text-base text-[#005C32]">Visitors</h3>
               <p className="text-xs text-gray-700 mt-2 leading-relaxed">
-                Create a visitor account, submit individual or group visit
+                Create a visitor account or continue with Google, submit visit
                 requests, and view approved QR gate passes.
               </p>
             </div>
@@ -586,12 +713,17 @@ export default function App() {
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Username
+                  {identifierLabel}
                 </label>
                 <input
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
+                  placeholder={
+                    roleHint === "Student" && !showVisitorSignup
+                      ? "e.g., S13/03005/23"
+                      : undefined
+                  }
                   required
                   autoFocus
                   className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-[#008A4B]"
@@ -624,6 +756,15 @@ export default function App() {
                   ? "Create Account & Continue"
                   : "Sign In"}
               </button>
+
+              {roleHint === "Visitor" && GOOGLE_CLIENT_ID && (
+                <div className="pt-2 border-t border-gray-100 flex flex-col items-center gap-2">
+                  <span className="text-[11px] text-gray-500">
+                    Or continue with Google
+                  </span>
+                  <div ref={googleBtnRef} />
+                </div>
+              )}
             </form>
           </div>
         </div>

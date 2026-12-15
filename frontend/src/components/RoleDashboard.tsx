@@ -6,9 +6,10 @@ import VisitorDashboard from "./VisitorDashboard";
 
 interface RoleDashboardProps {
   user: UserProfile;
+  onUserUpdated?: (updatedUser: UserProfile) => void;
 }
 
-export default function RoleDashboard({ user }: RoleDashboardProps) {
+export default function RoleDashboard({ user, onUserUpdated }: RoleDashboardProps) {
   const normalizedRole = (user.role || "").toUpperCase();
 
   if (normalizedRole.includes("ADMIN")) {
@@ -23,5 +24,5 @@ export default function RoleDashboard({ user }: RoleDashboardProps) {
     return <VisitorDashboard user={user} />;
   }
 
-  return <StudentDashboard user={user} />;
+  return <StudentDashboard user={user} onUserUpdated={onUserUpdated} />;
 }
