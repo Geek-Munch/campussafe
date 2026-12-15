@@ -626,21 +626,6 @@ const showVisitorSignup = roleHint === "Visitor" && authMode === "signup";
                 : "Sign in to your account"}
             </h2>
 
-            {roleHint === "Visitor" && (
-                <div className="pt-3 border-t border-gray-100 flex flex-col items-center gap-2">
-                  <span className="text-[11px] font-medium text-gray-500">
-                    Or {showVisitorSignup ? "sign up" : "sign in"} with Google
-                  </span>
-                  {GOOGLE_CLIENT_ID ? (
-                    <div ref={googleBtnRef} className="min-h-[40px]" />
-                  ) : (
-                    <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 text-center">
-                      Google Sign-In is awaiting <code>VITE_GOOGLE_CLIENT_ID</code> in Cloudflare Workers settings.
-                    </p>
-                  )}
-                </div>
-              )}
-
             <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3.5">
               {error && (
                 <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-3 break-all">
