@@ -30,6 +30,12 @@ interface PendingVisitsResponse {
   group_visits?: PendingVisitRecord[];
 }
 
+function asRecord(val: unknown): StatsPayload {
+  return val && typeof val === "object" && !Array.isArray(val)
+    ? (val as StatsPayload)
+    : {};
+}
+
 function pickNumber(obj: StatsPayload, keys: string[], fallback = 0): number {
   for (const k of keys) {
     const val = obj[k];
@@ -132,29 +138,36 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     loadPendingVisits();
   }, []);
 
-  const activeCount = pickNumber(stats, [
-    "active_presence",
-    "active_students",
-    "on_campus_count",
-    "active_count",
-  ]);
-  const overdueCount = pickNumber(stats, [
-    "overdue_presence",
-    "overdue_count",
-    "overdue_students",
-  ]);
-  const openAlertsCount = pickNumber(stats, [
-    "open_emergency_alerts",
-    "active_alerts",
-    "emergency_alerts_count",
-    "alerts_count",
-  ]);
-  const visitorsCount = pickNumber(stats, [
-    "active_visitors",
-    "pending_visits",
-    "total_visits",
-    "visitors_count",
-  ]);
+  const studentsStats = asRecord(stats.students);
+  const visitorsStats = asRecord(stats.visitors);
+  const emergenciesStats = asRecord(stats.emergencies);
+
+  const activeStudentsCount = pickNumber(
+    studentsStats,
+    ["currently_checked_in"],
+    pickNumber(stats, ["active_presence", "active_students", "on_campus_count", "active_count"])
+  );
+
+  const visitorsCount = pickNumber(
+    visitorsStats,
+    ["currently_checked_in"],
+    pickNumber(stats, ["active_visitors", "pending_visits", "total_visits", "visitors_count"])
+  );
+
+  const activeCount = activeStudentsCount + visitorsCount;
+
+  const overdueCount =
+    pickNumber(
+      studentsStats,
+      ["overdue_count"],
+      pickNumber(stats, ["overdue_presence", "overdue_count", "overdue_students"])
+    ) + pickNumber(visitorsStats, ["overdue_count"]);
+
+  const openAlertsCount = pickNumber(
+    emergenciesStats,
+    ["active_alerts"],
+    pickNumber(stats, ["open_emergency_alerts", "active_alerts", "emergency_alerts_count", "alerts_count"])
+  );
 
   const breakdownRows = [
     {
