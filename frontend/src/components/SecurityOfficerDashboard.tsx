@@ -25,6 +25,11 @@ type OfficerTab = "scan" | "presence" | "alerts" | "visitors";
 type MovementType = "ENTRY" | "EXIT";
 type ScannerTarget = "student" | "visitor" | null;
 
+interface CampusGateOption {
+  id: number;
+  name: string;
+}
+
 interface GenericRecord {
   id?: number | string;
   _kind?: string;
@@ -81,12 +86,26 @@ function isRecordOverdue(row: GenericRecord): boolean {
   return false;
 }
 
+function extractListData(data: unknown): GenericRecord[] {
+  if (Array.isArray(data)) return data as GenericRecord[];
+  if (
+    data &&
+    typeof data === "object" &&
+    "results" in data &&
+    Array.isArray((data as { results: unknown }).results)
+  ) {
+    return (data as { results: GenericRecord[] }).results;
+  }
+  return [];
+}
+
 export default function SecurityOfficerDashboard({
   user,
 }: SecurityOfficerDashboardProps) {
   const [activeTab, setActiveTab] = useState<OfficerTab>("scan");
 
-  // QR Movement & Physical ID Gate Scan state
+  // Campus gates & QR Movement / Physical ID Gate Scan state
+  const [gates, setGates] = useState<CampusGateOption[]>([]);
   const [qrTokenInput, setQrTokenInput] = useState("");
   const [gateIdInput, setGateIdInput] = useState("1");
   const [movementType, setMovementType] = useState<MovementType>("ENTRY");
@@ -124,6 +143,20 @@ export default function SecurityOfficerDashboard({
   const [groupCheckoutCount, setGroupCheckoutCount] = useState("1");
   const [loadingVisitors, setLoadingVisitors] = useState(false);
   const [visitorFeedback, setVisitorFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .get<CampusGateOption[]>("/presence/gates/")
+      .then((res) => {
+        if (Array.isArray(res.data) && res.data.length > 0) {
+          setGates(res.data);
+          setGateIdInput(String(res.data[0].id));
+        }
+      })
+      .catch(() => {
+        // Fallback to default numeric input if gates endpoint is unavailable
+      });
+  }, []);
 
   const filteredPresenceList = presenceList.filter((row) =>
     presenceMode === "overdue" ? isRecordOverdue(row) : !isRecordOverdue(row)
@@ -323,19 +356,6 @@ export default function SecurityOfficerDashboard({
     }
   }
 
-  function extractListData(data: unknown): GenericRecord[] {
-    if (Array.isArray(data)) return data as GenericRecord[];
-    if (
-      data &&
-      typeof data === "object" &&
-      "results" in data &&
-      Array.isArray((data as { results: unknown }).results)
-    ) {
-      return (data as { results: GenericRecord[] }).results;
-    }
-    return [];
-  }
-
   async function loadPresence(mode: "active" | "overdue") {
     setLoadingPresence(true);
     try {
@@ -497,16 +517,32 @@ export default function SecurityOfficerDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-xs font-medium text-gray-600">Gate ID:</label>
-          <input
-            type="number"
-            min={1}
-            value={gateIdInput}
-            onChange={(e) => setGateIdInput(e.target.value)}
-            className="w-20 border border-gray-300 rounded-full px-3 py-1.5 text-xs focus:outline-none focus:border-[#008A4B]"
-          />
+          <label className="text-xs font-medium text-gray-600">Gate:</label>
+          {gates.length > 0 ? (
+            <select
+              value={gateIdInput}
+              onChange={(e) => setGateIdInput(e.target.value)}
+              className="border border-gray-300 rounded-full px-3 py-1.5 text-xs font-semibold bg-white focus:outline-none focus:border-[#008A4B]"
+            >
+              {gates.map((g) => (
+                <option key={g.id} value={String(g.id)}>
+                  {g.name} (#{g.id})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="number"
+              min={1}
+              value={gateIdInput}
+              onChange={(e) => setGateIdInput(e.target.value)}
+              className="w-20 border border-gray-300 rounded-full px-3 py-1.5 text-xs focus:outline-none focus:border-[#008A4B]"
+            />
+          )}
 
-          <label className="text-xs font-medium text-gray-600 ml-1">Direction:</label>
+          <label className="text-xs font-medium text-gray-600 ml-1">
+            Direction:
+          </label>
           <select
             value={movementType}
             onChange={(e) => setMovementType(e.target.value as MovementType)}
@@ -649,7 +685,7 @@ export default function SecurityOfficerDashboard({
               <span>Physical ID Gate Scan</span>
             </div>
             <p className="text-xs text-gray-600">
-              Record movement by student ID number and gate ID (
+              Record movement by student ID number and selected gate (
               <code className="text-[11px]">/presence/gate-scan/</code>).
             </p>
             <input
