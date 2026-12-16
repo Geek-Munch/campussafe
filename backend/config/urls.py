@@ -16,7 +16,7 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import include, path
-from rest_framework_simplejwt.views import TokenObtainPairView,TokenRefreshView
+from rest_framework_simplejwt.views import TokenObtainPairView,TokenRefreshView, CustomTokenObtainPairView, CustomTokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from accounts.views import CustomTokenObtainPairView
 
@@ -25,7 +25,7 @@ urlpatterns = [
 
     path(
         "api/auth/token/",
-        TokenObtainPairView.as_view(),
+        CustomTokenObtainPairView.as_view(),
         name="token_obtain_pair",
     ),
 
