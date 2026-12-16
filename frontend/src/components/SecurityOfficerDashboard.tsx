@@ -526,7 +526,7 @@ export default function SecurityOfficerDashboard({
             >
               {gates.map((g) => (
                 <option key={g.id} value={String(g.id)}>
-                  {g.name} (#{g.id})
+                  {g.name}
                 </option>
               ))}
             </select>
